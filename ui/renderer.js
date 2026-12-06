@@ -1037,6 +1037,9 @@ async function sessRestore() {
     let r = null;
     try { r = await window.api.cloudSessionGet(); } catch (e) { return; }
     if (!r || !r.ok || !r.session || !Array.isArray(r.session.ids) || !r.session.ids.length) return;
+    // 别端正在出声：打开就跟着别人放，别自己起一首歌跟它打架（老客户端 owner 为空也算在放）
+    const an0 = r.anchor;
+    if (an0 && an0.playing && an0.owner !== 'desktop') return;
     if (state.queue.length) return; // 期间用户自己点了歌，别抢
     const d = r.session;
     const byId = new Map(state.songs.map((s) => [s.id, s]));
@@ -1253,7 +1256,8 @@ const SYNC = (function () {
 
   function enterFollow(a) {
     role = 'follow';
-    peer = labelOf(a.owner);
+    // owner 为空 = 还在走老快照通道的客户端（老网页）在放，人还是得跟
+    peer = a.owner ? labelOf(a.owner) : '另一台设备';
     // 静音跟随：后端立刻静音并暂停，本机不拉流、不出声
     try { if (typeof audio.adopt === 'function') audio.adopt(''); } catch (e) {}
     try { audio.pause(); } catch (e) {}
@@ -1295,6 +1299,19 @@ const SYNC = (function () {
       else if (role !== 'follow') enterFollow(a);
       else { peer = labelOf(a.owner); followTrack(a); }
       return;
+    }
+    // owner 为空但确实在放：这是老客户端的 legacy 现场，本机也得跟过去，
+    // 否则两端各播一首、谁也不认谁（实测就是「打开 exe 和网页曲目不一致」）。
+    if (a.playing && a.song_id && role !== 'owner') {
+      if (role === 'follow') followTrack(a);
+      else if (!claiming && !busy) enterFollow(a);
+      return;
+    }
+    if (role === 'owner') {
+      // 现场被别人释放了（手机点了暂停/关页面）：先退回 idle，
+      // 本机要是还在出声，5 秒看门狗会立刻重新认领，别拿着旧 epoch 硬推。
+      role = 'idle';
+      hideBar();
     }
     if (role === 'follow') enterIdle();
   }
@@ -1479,7 +1496,9 @@ const SYNC = (function () {
     }
   }
 
-  // 谁都没持权时，本机起播就顺手把现场拿下（没人可抢，claim 只会成功）
+  // 谁都没持权时，本机起播就顺手把现场拿下（没人可抢，claim 只会成功）。
+  // 启动时这台还没跟服务端对过 epoch（是 0），第一次 claim 必然 409，
+  // 不重试就会变成「在放但服务端不知道」的隐形播放器 —— 网页那边于是各播各的。
   async function claimQuiet() {
     if (busy || claiming || role !== 'idle' || !api.syncClaim) return;
     const song = state.queue[state.idx];
@@ -1487,19 +1506,28 @@ const SYNC = (function () {
     busy = true;
     claiming = true;
     try {
-      const r = await api.syncClaim({
-        expectEpoch: epoch, songId: song.id, qi: state.idx,
-        posMs: Math.round((audio.currentTime || 0) * 1000), durMs: Math.round(durMs() || 0),
-        mode: state.mode, shuffle: state.mode === 'shuffle',
-        ids: state.queue.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
-      });
-      if (!r || r.ok === false) return;
-      if (r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }
-      role = 'owner';
-      hideBar();
-      // 拿下了现场立刻确认一次，否则服务端一直是「claimed 但没出声」
-      setTimeout(() => push(true, true), 200);
-    } finally {
+      for (let i = 0; i < 3; i++) {
+        const r = await api.syncClaim({
+          expectEpoch: epoch, songId: song.id, qi: state.idx,
+          posMs: Math.round((audio.currentTime || 0) * 1000), durMs: Math.round(durMs() || 0),
+          mode: state.mode, shuffle: state.mode === 'shuffle',
+          ids: state.queue.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
+        });
+        if (r && r.ok !== false) {
+          if (r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }
+          role = 'owner';
+          hideBar();
+          // 拿下了现场立刻确认一次，否则服务端一直是「claimed 但没出声」
+          setTimeout(() => push(true, true), 200);
+          return;
+        }
+        // epoch 过期 → 先把真实现场读回来再试；别端正在出声就别抢
+        await refreshAnchor();
+        if (role === 'owner') return;
+        if (anchor && anchor.owner && anchor.owner !== 'desktop') return;
+        if (role === 'follow') return;
+      }
+    } catch (e) {} finally {
       busy = false;
       claiming = false;
     }
@@ -1526,6 +1554,10 @@ const SYNC = (function () {
       });
     }
     await refreshAnchor();
+    // 打开就和现场对齐：哪怕没人持权，也显示服务端那首歌，别让两端各说各的
+    if (role === 'idle' && anchor && anchor.song_id) {
+      try { followTrack(anchor); } catch (e) {}
+    }
     // 重启前是这台在放、但现在其实没出声：把真实状态写回去，
     // 否则别的设备会一直对着一个「电脑在放」的假现场空转。
     if (role === 'owner' && anchor && anchor.playing && audio.paused) {
@@ -1534,6 +1566,11 @@ const SYNC = (function () {
     setInterval(() => clockSync(2), 600000);                 // 10 分钟续校时钟
     setInterval(() => { if (!isOwner()) refreshAnchor(); }, 30000);  // SSE 兜底
     setInterval(() => { if (role === 'owner' && !audio.paused) push(true, false); }, 5000);
+    // 看门狗：本机真的在出声、但现场不是自己的（被释放/被抢后掉队）→ 立刻认领，
+    // 否则这台就是个服务端看不见的隐形播放器，另一端也就跟着放另一首。
+    setInterval(() => {
+      if (!audio.paused && role === 'idle' && !claiming && !busy) claimQuiet();
+    }, 5000);
   }
 
   /* ---------- 桌面歌词的时间轴 ----------
@@ -1559,6 +1596,7 @@ const SYNC = (function () {
     claiming: () => claiming,
     posMs: posMs,
     timeline: timeline,
+    hasAnchor: () => !!anchor,
     takeOver: takeOver,
     playAsOwner: playAsOwner,
     onPlayState: onPlayState,
@@ -3266,6 +3304,9 @@ function tickLyric(force) {
     resumeApplied = true; // 一次性动作先置位，避免异步期间被再次触发
     try {
       if (window.__sessRestoredFromServer) return;
+      // 服务端已经有现场（哪怕没人持权）：一律以锚点为准，本机断点是老机制，
+      // 再插一脚就会出现「播放条是一首歌、声音是另一首歌」。
+      if (window.__FNM_SYNC && window.__FNM_SYNC.hasAnchor && window.__FNM_SYNC.hasAnchor()) return;
       const raw = await invoke('resume_get');
       if (!raw) { resumeApplied = true; return; }
       const r = JSON.parse(raw);

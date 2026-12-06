@@ -1850,6 +1850,8 @@ try {
     let remote = null;
     try {
       const r = await api('/api/session');
+      // 别端正在出声：直接跟现场，别用本地/旧快照另起一首
+      if (r && r.anchor && r.anchor.playing && r.anchor.owner !== devId) return;
       if (r && r.session && Array.isArray(r.session.ids) && r.session.ids.length) {
         remote = Object.assign({}, r.session, { client_ts: Number(r.client_ts) || sessTs(r.session) });
       }
@@ -2217,7 +2219,7 @@ const SYNC = (function () {
 
   function enterFollow(a) {
     role = 'follow';
-    peerName = labelOf(a.owner);
+    peerName = a.owner ? labelOf(a.owner) : '另一台设备';
     // 静音跟随：停掉本机音频，别两个声音叠在一起
     try { act.pause(); } catch (e) {}
     try { act.removeAttribute('src'); act.load(); } catch (e) {}
@@ -2247,6 +2249,15 @@ const SYNC = (function () {
     epoch = a.epoch || 0;
     if (a.owner && a.owner === devId) { enterOwner(); return; }
     if (a.owner) { if (!isSelf) enterFollow(a); return; }
+    // 现场被释放了：本机还占着出声权就先退回 idle，起播看门狗会重新认领
+    if (isOwner()) role = 'idle';
+    // owner 为空但确实在放：老客户端走 legacy 快照通道，本机也得跟过去，
+    // 否则两端各播一首、谁也不认谁
+    if (a.playing && a.song_id && !isOwner()) {
+      if (isFollowing()) { peerName = '另一台设备'; followTo(a); }
+      else enterFollow(a);
+      return;
+    }
     // 没人持权：保持现状，但把面板停在对方最后的位置
     if (isFollowing()) { enterIdle(); }
   }
@@ -2419,12 +2430,53 @@ const SYNC = (function () {
   }
 
   function tickWhileOwner() {
-    if (!isOwner() || act.paused) return;
-    push(true, false);
+    if (isOwner()) { if (!act.paused) push(true, false); return; }
+    // 本机在出声、现场却不是自己的（被别的设备释放/抢走后又掉队）：顺手认领，
+    // 否则这台就是服务端看不见的隐形播放器，另一端会跟着放另一首
+    if (!act.paused && !isFollowing() && !claimBusy) claimQuiet();
   }
 
   function onSeek() { if (isOwner()) push(true, true); }
-  function onPlayState(playing) { if (isOwner()) push(playing, true); }
+
+  /* 没人持权时本机起播 = 顺手把现场拿下。
+     首次 claim 常因本地 epoch 还是 0 而 409，不重试就会变成「在放但服务端
+     不知道」的隐形播放器，另一端于是各播各的。 */
+  let claimQuieting = false;
+  async function claimQuiet() {
+    if (claimQuieting || claimBusy || isOwner() || isFollowing()) return;
+    const s = queue[qi];
+    if (!s) return;
+    claimQuieting = true;
+    try {
+      for (let i = 0; i < 3; i++) {
+        const body = {
+          device: devId, device_name: labelOf(devId), expect_epoch: epoch,
+          song_id: s.id, qi: qi, pos_ms: Math.round((act.currentTime || 0) * 1000),
+          dur_ms: durMs(), mode: mode === 'single' ? 'loop-one' : 'loop-list',
+          shuffle: shuffleOn, ids: queue.map((x) => x.id).slice(0, 1000)
+        };
+        try {
+          const r = await api('/api/session/claim', { method: 'POST', body: JSON.stringify(body) });
+          anchor = r.anchor; epoch = r.anchor.epoch;
+          startupMs = r.startup_ms || startupMs;
+          latencyMs = r.latency_ms || latencyMs;
+          enterOwner();
+          push(true, true);
+          return;
+        } catch (e) {
+          await refreshAnchor();
+          if (isOwner()) return;
+          if (anchor && anchor.owner && anchor.owner !== devId) return; // 别端在放，交给跟随
+          if (isFollowing()) return;
+        }
+      }
+    } finally { claimQuieting = false; }
+  }
+
+  function onPlayState(playing) {
+    if (isOwner()) { push(playing, true); return; }
+    if (playing) claimQuiet();
+  }
 
   /* ---------- iOS 手动补偿滑杆（Safari 没有 outputLatency） ---------- */
   function addLagRow() {
@@ -2456,6 +2508,8 @@ const SYNC = (function () {
     syncTimer = setInterval(() => { clockSync(1); }, 10 * 60 * 1000);
     await clockSync(3);
     await refreshAnchor();
+    // 打开就和现场对齐：没人持权也显示服务端那首歌，别两端各说各的
+    if (!isOwner() && !isFollowing() && anchor && anchor.song_id) { try { followTo(anchor); } catch (e) {} }
     startStream();
     setInterval(() => { if (!sseAlive) refreshAnchor(); }, 8000);
   }

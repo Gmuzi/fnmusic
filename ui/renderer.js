@@ -1010,16 +1010,19 @@ function sessSnapshot() {
 function sessPush(force) {
   if (!window.api || !window.api.cloudSessionPut) return;
   if (!state.queue.length || state.idx < 0) return;
+  // 刚被别人接管现场时别回推：否则两边轮流改设备名，白折腾
+  if (window.__sessAdopting) return;
   const now = Date.now();
   if (!force && now - sessPushAt < 5000) return;
   sessPushAt = now;
   const d = sessSnapshot();
+  try { sessLastTs = d.client_ts; } catch (e) {}
   try { window.api.cloudSessionPut(d, d.client_ts, 'desktop').catch(() => {}); } catch (e) {}
 }
 window.fnmSessPush = sessPush;
 
 setInterval(() => { try { if (!audio.paused) sessPush(false); } catch (e) {} }, 5000);
-window.addEventListener('beforeunload', () => sessPush(true));
+window.addEventListener('beforeunload', () => { try { if (!audio.paused) sessPush(true); } catch (e) {} });
 
 /// 启动时接服务端现场：只摆好队列和进度，不自动出声，点播放继续。
 /// 已经在放（比如后端自动接手）就不打断。
@@ -1063,6 +1066,56 @@ async function sessRestore() {
   } catch (e) { /* 现场恢复失败不影响正常使用 */ }
 }
 window.fnmSessRestore = sessRestore;
+
+/* 反向接管：本机暂停着，别的设备（手机网页）开始放 → 桌面端跟着换过去。
+   只在本机没出声时才动手，绝不打断正在播的这台。 */
+let sessLastTs = 0;
+async function applySessPaused(d) {
+  const byId = new Map(state.songs.map((s) => [s.id, s]));
+  const arr = d.ids.map((id) => byId.get(id)).filter(Boolean);
+  if (arr.length < Math.min(d.ids.length, 3)) return;
+  state.queue = arr;
+  state.idx = Math.max(0, Math.min(Number(d.qi) || 0, arr.length - 1));
+  if (['loop-list', 'loop-one', 'shuffle'].includes(d.mode)) state.mode = d.mode;
+  try { paintIcons(); } catch (e) {}
+  const song = state.queue[state.idx];
+  if (!song) return;
+  const url = songUrl(song);
+  if (/^https?:/i.test(url)) return;
+  const t = Number(d.t) || 0;
+  if (typeof audio.adoptPaused === 'function') audio.adoptPaused(url, t);
+  try { await invoke('player_play_paused', { src: url, pos: t }); } catch (e) {}
+  $('#npTitle').textContent = song.title;
+  $('#npArtist').textContent = artistLine(song);
+  try { paintCover(song); } catch (e) {}
+  try { $('#btnFav').classList.toggle('on', state.fav.has(song.id)); } catch (e) {}
+  if (window.FNM) window.FNM.setTrack({ song: song, idx: state.idx, src: url, title: song.title, artist: song.artist });
+  if (window.FNM) window.FNM.requestLyric(song);
+  $('#curTime').textContent = fmtTime(t);
+  try { markPlayingRow(); } catch (e) {}
+  if (state.view === 'home') renderRecent();
+}
+let sessPullAt = 0;
+setInterval(async () => {
+  try {
+    if (!window.api || !window.api.cloudSessionGet) return;
+    if (!audio.paused || !state.queue.length || document.hidden) return;
+    if (Date.now() - sessPullAt < 10000) return;
+    sessPullAt = Date.now();
+    const r = await window.api.cloudSessionGet();
+    if (!r || !r.ok || !r.session || !Array.isArray(r.session.ids) || !r.session.ids.length) return;
+    if (r.device === 'desktop') return;
+    const ts = Number(r.client_ts) || 0;
+    if (ts <= sessLastTs) return;
+    const cur = state.queue[state.idx];
+    if (cur && r.session.ids[Number(r.session.qi) || 0] === cur.id) return;
+    sessLastTs = ts;
+    window.__sessAdopting = true;
+    try { await applySessPaused(r.session); } catch (e) {}
+    setTimeout(function () { window.__sessAdopting = false; }, 2500);
+    toast('已接上另一台设备的播放现场', 3000);
+  } catch (e) { /* ignore */ }
+}, 10000);
 
 const coverCache = new Map();
 // 取封面（带内存缓存）：优先内嵌图，取不到再由 Rust 端找同目录 cover.jpg

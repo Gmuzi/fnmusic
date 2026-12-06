@@ -350,10 +350,16 @@ pub fn cover_of(src: &str) -> Result<String, String> {
     }
 
     // 1) 内嵌封面
+    // 读不到源头（云端 fnaudio:// 伪协议、网络抖动、文件暂时不在）时不能写 .none 负缓存，
+    // 否则一次失败就把这首歌的封面永久钉死；只有真读到内容却确实没有图，才判定「无封面」。
     let mut got: Option<(String, Vec<u8>)> = None;
-    if let Ok(head) = read_head(src) {
-        got = find_cover(&head);
-    }
+    let read_ok = match read_head(src) {
+        Ok(head) => {
+            got = find_cover(&head);
+            true
+        }
+        Err(_) => false,
+    };
     // 2) 同目录封面图
     if got.is_none() {
         for name in ["cover.jpg", "folder.jpg", "Cover.jpg", "front.jpg", "cover.png", "folder.png"] {
@@ -379,7 +385,9 @@ pub fn cover_of(src: &str) -> Result<String, String> {
             Ok(data_url(&m, &data))
         }
         None => {
-            let _ = std::fs::write(dir.join(format!("{}.none", key)), b"");
+            if read_ok {
+                let _ = std::fs::write(dir.join(format!("{}.none", key)), b"");
+            }
             Ok(String::new())
         }
     }

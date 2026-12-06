@@ -1795,18 +1795,24 @@ try {
   let sessSavedAt = 0, sessPushedAt = 0, sessRestored = false;
 
   function sessSnapshot() {
+    const cur = queue[qi] || null;
     return {
       ids: queue.map((s) => s.id).slice(0, 1000),
       qi: qi,
       t: Math.round((act.currentTime || 0) * 10) / 10,
       mode: mode,
       shuffle: shuffleOn,
-      client_ts: Date.now()
+      client_ts: Date.now(),
+      title: cur ? cur.title : '',
+      artist: cur ? cur.artist : ''
     };
   }
 
+  // 只有真的在播才定时落现场：暂停时若还按点刷新 client_ts，
+  // 会把另一台正在放的设备（例如 Windows 桌面端）一直盖掉
   function saveSess(force) {
     if (!queue.length) return;
+    if (!force && (!act || act.paused)) return;
     const now = Date.now();
     if (!force && now - sessSavedAt < 2000) return;
     sessSavedAt = now;
@@ -1816,11 +1822,15 @@ try {
   }
 
   // 上传现场：切歌/暂停立刻推，播放中最多 5 秒一次，量很小
+  let sessLastT = -1;
   function pushSess(d, force) {
     if (!token) return;
+    // 卡住不动（缓冲/断网）时进度不变，别拿新时间戳去抢现场
+    if (!force && sessLastT === d.t) return;
     const now = Date.now();
     if (!force && now - sessPushedAt < 5000) return;
     sessPushedAt = now;
+    sessLastT = d.t;
     post('/api/session', { session: d, client_ts: d.client_ts, device: devId }, 'PUT').catch(() => {});
   }
 
@@ -2001,6 +2011,7 @@ try {
   // 关页面/切后台前把现场再落一次，防止最后两秒的进度丢
   // 关页面/切后台前把现场再落一次，防止最后两秒的进度丢
   window.addEventListener('pagehide', () => {
+    if (act.paused) return; // 暂停着就别再抢现场：另一台设备可能正在放
     saveSess(true);
     // 普通 fetch 在页面销毁时会被打断，用 keepalive 补一枪，保证服务端那份也是最新的
     if (queue.length && token) {
@@ -2015,7 +2026,30 @@ try {
       } catch (e) {}
     }
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) saveSess(true); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && !act.paused) saveSess(true); });
+
+  // 另一台设备（例如 Windows 桌面端）刚放的歌要能接过来：
+  // 页面一直开着时原来只在启动那一刻读服务端，桌面端换了歌手机还停在旧的那首。
+  // 只在「本机没在放」且「服务端那份更新」时才接管，绝不打断正在播的这台。
+  let sessPulledAt = 0;
+  async function pullSessRemote() {
+    if (!token || document.hidden || !songs.length) return;
+    if (Date.now() - sessPulledAt < 8000) return;
+    sessPulledAt = Date.now();
+    if (!act.paused) return;
+    let r = null;
+    try { r = await api('/api/session'); } catch (e) { return; }
+    if (!r || !r.session || !Array.isArray(r.session.ids) || !r.session.ids.length) return;
+    if (r.device === devId) return;
+    const remote = Object.assign({}, r.session, { client_ts: Number(r.client_ts) || sessTs(r.session) });
+    let local = null;
+    try { local = JSON.parse(localStorage.getItem(LS_SESS) || 'null'); } catch (e) {}
+    if (local && sessTs(local) >= remote.client_ts) return;
+    if (queue[qi] && remote.ids[Number(remote.qi) || 0] === queue[qi].id) return;
+    applySess(remote);
+  }
+  setInterval(pullSessRemote, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pullSessRemote(); });
 
   function renderQueue() {
     $('#qCnt').textContent = queue.length ? (qi + 1) + ' / ' + queue.length : '';

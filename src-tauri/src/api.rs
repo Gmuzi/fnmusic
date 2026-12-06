@@ -510,6 +510,80 @@ pub async fn cloud_prefs_put(prefs: Value, at: Option<i64>) -> Value {
     .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))
 }
 
+/// 播放现场（队列/当前曲/进度）读服务端：和网页端共用一张 session 表，
+/// 主屏 App、Safari、这台 Windows 机器都接着同一首。
+/// 服务端是唯一数据源 —— 本机不存现场，避免重装/换机就断档。
+#[tauri::command]
+pub async fn cloud_session_get() -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = match cfg::read().cloud() {
+            Some(c) if c.ready() => c,
+            _ => return json!({ "ok": false, "message": "未登录服务端" }),
+        };
+        let cli = match reqwest::blocking::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return json!({ "ok": false, "message": e.to_string() }),
+        };
+        match cli
+            .get(format!("{}/api/session", c.base_url))
+            .bearer_auth(&c.token)
+            .send()
+        {
+            Ok(r) => match r.json::<Value>() {
+                Ok(j) => j,
+                Err(e) => json!({ "ok": false, "message": e.to_string() }),
+            },
+            Err(e) => json!({ "ok": false, "message": format!("连不上服务端：{}", e) }),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))
+}
+
+/// 写播放现场：客户端带 client_ts 做 last-write-wins，服务端返回最终那一份
+#[tauri::command]
+pub async fn cloud_session_put(session: Value, client_ts: Option<i64>, device: Option<String>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = match cfg::read().cloud() {
+            Some(c) if c.ready() => c,
+            _ => return json!({ "ok": false, "message": "未登录服务端" }),
+        };
+        let cli = match reqwest::blocking::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return json!({ "ok": false, "message": e.to_string() }),
+        };
+        let ts = client_ts.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0)
+        });
+        let dev = device.unwrap_or_else(|| "desktop".to_string());
+        match cli
+            .put(format!("{}/api/session", c.base_url))
+            .bearer_auth(&c.token)
+            .json(&json!({ "session": session, "client_ts": ts, "device": dev }))
+            .send()
+        {
+            Ok(r) => match r.json::<Value>() {
+                Ok(j) => j,
+                Err(e) => json!({ "ok": false, "message": e.to_string() }),
+            },
+            Err(e) => json!({ "ok": false, "message": format!("连不上服务端：{}", e) }),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))
+}
+
 /// 听歌统计的「时长明细」：读服务端那一份。
 /// 和 play_counts 分工不同 —— 那边是次数，这边是秒数/歌手榜/歌曲榜。
 /// 启动登录成功后拉一次，与本机同键取大合并，就不会再出现「重装/启动后时长归零」。

@@ -92,12 +92,21 @@ pub fn save(patch: &Value) -> Result<(), String> {
     }
     if let Some(ui) = c.ui.as_object_mut() {
         ui.insert("dlyric".into(), d);
-        // 外观改动时间戳：账号云同步按「最后写入者优先」合并，桌面歌词样式也算外观
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        ui.insert("uiAt".into(), serde_json::json!(now));
+        // 外观改动时间戳：账号云同步按「最后写入者优先」合并。
+        // 但只有真的改了「样式」才动 uiAt —— 拖窗口位置、开关一次歌词窗都会走这里，
+        // 那些不是外观偏好；以前它们也刷新时间戳，等于让本机永远比云端新，
+        // 云端那份样式就再也拉不下来了（用户看到的就是「重开又复原成默认」）。
+        let style_keys = ["fontSize", "highlight", "bgAlpha", "karaoke", "alpha", "color"];
+        let is_style = style_keys
+            .iter()
+            .any(|k| patch.get(*k).map(|v| !v.is_null()).unwrap_or(false));
+        if is_style {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            ui.insert("uiAt".into(), serde_json::json!(now));
+        }
     }
     crate::cfg::write(&c)
 }

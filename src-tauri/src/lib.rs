@@ -7,7 +7,7 @@
 
 // 改 UI 后要改这一行（触发本 crate 重编 → 重新嵌入 ui/）
 #[allow(dead_code)]
-const BUILD_STAMP: &str = "20261206-0300-desens";
+const BUILD_STAMP: &str = "20261206-1305-session";
 
 /// 关掉 WebView2 自带的那套右键菜单（返回 / 刷新 / 另存为 / 打印 / 更多工具）。
 /// 页面里自己画的右键菜单（歌单、歌曲行）走的是 DOM 的 contextmenu，不受影响。
@@ -338,6 +338,8 @@ pub fn run() {
             api::cloud_sync_library,
             api::cloud_prefs_get,
             api::cloud_prefs_put,
+            api::cloud_session_get,
+            api::cloud_session_put,
             api::cloud_stats_get,
             api::cloud_stats_put,
             api::stats_legacy_read,

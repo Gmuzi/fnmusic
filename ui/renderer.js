@@ -972,6 +972,8 @@ function playAt(index, queue, opts) {
     console.error(err);
     toast('无法播放：' + (err.message || '请检查音源连接'), 3000);
   });
+  // 切歌即推一次现场：换设备/重开就能接着这首
+  try { sessPush(true); } catch (e) { /* ignore */ }
 
   state.recent = [song.id, ...state.recent.filter((x) => x !== song.id)].slice(0, 100);
   persist();
@@ -984,8 +986,85 @@ function playAt(index, queue, opts) {
   if (state.view === 'home') renderRecent();
 }
 
-const coverCache = new Map();
+/* ---------------- 播放现场同步（服务端 session） ----------------
+   铁律：服务端是唯一数据源。队列 + 当前曲 + 进度 + 模式全部放服务端，
+   这样 Safari、主屏 PWA、这台 Windows 电脑随时能接着同一首继续。
+   以前现场只在本机（resume_get），换设备/重装就断档。 */
+let sessPushAt = 0;
 
+function sessSnapshot() {
+  const song = state.queue[state.idx] || null;
+  return {
+    ids: state.queue.map((s) => s && s.id).filter(Boolean).slice(0, 1000),
+    qi: state.idx,
+    t: Math.round((audio.currentTime || 0) * 10) / 10,
+    mode: state.mode,
+    shuffle: state.mode === 'shuffle',
+    client_ts: Date.now(),
+    title: song ? song.title : '',
+    artist: song ? song.artist : ''
+  };
+}
+
+// 切歌/暂停立刻推，播放中最多 5 秒一次（和网页端同一套节流逻辑）
+function sessPush(force) {
+  if (!window.api || !window.api.cloudSessionPut) return;
+  if (!state.queue.length || state.idx < 0) return;
+  const now = Date.now();
+  if (!force && now - sessPushAt < 5000) return;
+  sessPushAt = now;
+  const d = sessSnapshot();
+  try { window.api.cloudSessionPut(d, d.client_ts, 'desktop').catch(() => {}); } catch (e) {}
+}
+window.fnmSessPush = sessPush;
+
+setInterval(() => { try { if (!audio.paused) sessPush(false); } catch (e) {} }, 5000);
+window.addEventListener('beforeunload', () => sessPush(true));
+
+/// 启动时接服务端现场：只摆好队列和进度，不自动出声，点播放继续。
+/// 已经在放（比如后端自动接手）就不打断。
+async function sessRestore() {
+  try {
+    if (!window.api || !window.api.cloudSessionGet) return;
+    if (!state.songs.length) return;
+    if (state.queue.length) return;
+    let r = null;
+    try { r = await window.api.cloudSessionGet(); } catch (e) { return; }
+    if (!r || !r.ok || !r.session || !Array.isArray(r.session.ids) || !r.session.ids.length) return;
+    if (state.queue.length) return; // 期间用户自己点了歌，别抢
+    const d = r.session;
+    const byId = new Map(state.songs.map((s) => [s.id, s]));
+    const arr = d.ids.map((id) => byId.get(id)).filter(Boolean);
+    // 曲库对不上（换了音源/删了歌）就不恢复，免得队列里全是空壳
+    if (arr.length < Math.min(d.ids.length, 3)) return;
+    state.queue = arr;
+    state.idx = Math.max(0, Math.min(Number(d.qi) || 0, arr.length - 1));
+    if (['loop-list', 'loop-one', 'shuffle'].includes(d.mode)) state.mode = d.mode;
+    try { paintIcons(); } catch (e) {}
+    const song = state.queue[state.idx];
+    if (!song) return;
+    const url = songUrl(song);
+    // 在线直链带时效签名，重启后必然失效，恢复只会拿到 403
+    if (/^https?:/i.test(url)) return;
+    const t = Number(d.t) || 0;
+    if (typeof audio.adoptPaused === 'function') audio.adoptPaused(url, t);
+    try { await invoke('player_play_paused', { src: url, pos: t }); } catch (e) {}
+    $('#npTitle').textContent = song.title;
+    $('#npArtist').textContent = artistLine(song);
+    try { paintCover(song); } catch (e) {}
+    try { $('#btnFav').classList.toggle('on', state.fav.has(song.id)); } catch (e) {}
+    if (window.FNM) window.FNM.setTrack({ song: song, idx: state.idx, src: url, title: song.title, artist: song.artist });
+    if (window.FNM) window.FNM.requestLyric(song);
+    $('#curTime').textContent = fmtTime(t);
+    try { markPlayingRow(); } catch (e) {}
+    window.__sessRestoredFromServer = true;
+    try { invoke('js_note', { msg: 'SESS-RESTORE n=' + arr.length + ' qi=' + state.idx + ' t=' + t }); } catch (e) {}
+    toast('已接上上次的播放现场，按播放继续', 4000);
+  } catch (e) { /* 现场恢复失败不影响正常使用 */ }
+}
+window.fnmSessRestore = sessRestore;
+
+const coverCache = new Map();
 // 取封面（带内存缓存）：优先内嵌图，取不到再由 Rust 端找同目录 cover.jpg
 async function coverFor(song) {
   // 直播流没有内嵌封面，去后端读 1.5MB 会白等（而且请求的是无限的长流）
@@ -1287,7 +1366,7 @@ audio.addEventListener('loadedmetadata', () => {
 });
 
 audio.addEventListener('play', () => paintIcons());
-audio.addEventListener('pause', () => { paintIcons(); cloudTick(true); });
+audio.addEventListener('pause', () => { paintIcons(); cloudTick(true); try { sessPush(true); } catch (e) {} });
 // 无缝交接刚发生时，后端可能还残留一次"播完"（队列被抽走的瞬间 sink 是空的），
 // 这类假 ended 一接就会触发 nextSong，把队列索引往前推、甚至倒回上一首。
 let lastHandoffAt = 0;
@@ -1983,6 +2062,17 @@ if (__T && __T.event && __T.event.listen) {
       if (state.view === 'settings' && window.FNM.traySettings && window.FNM.traySettings.refreshState) {
         try { window.FNM.traySettings.refreshState(); } catch (e) { /* 忽略 */ }
       }
+      // 歌词样式改了就推到服务端：本机配置万一丢了（换机/写坏），重开时还能从云端补回来
+      try {
+        if (window.api && window.api.getConfig) {
+          window.api.getConfig().then((c) => {
+            if (!c) return;
+            state.cfg = state.cfg || {};
+            state.cfg.ui = c.ui || {};
+            if (window.cloudPrefsPush) window.cloudPrefsPush();
+          }).catch(() => {});
+        }
+      } catch (e) { /* 忽略 */ }
     })
     .catch(() => null);
 }
@@ -2003,6 +2093,16 @@ async function init() {
   }
   // 界面偏好以服务端为准：重启后先把 NAS 上那份拉回来，不再复原成默认值
   setTimeout(() => { if (window.cloudPrefsPull) window.cloudPrefsPull(); }, 400);
+  // 播放现场也以服务端为准：等曲库到位再恢复（服务端没现场就什么都不做）
+  window.__sessPending = true;
+  (async () => {
+    for (let i = 0; i < 24; i++) {
+      if (state.songs.length) break;
+      await new Promise((res) => setTimeout(res, 500));
+    }
+    try { await sessRestore(); } catch (e) { /* ignore */ }
+    window.__sessPending = false;
+  })();
 }
 
 init();
@@ -2628,9 +2728,17 @@ function tickLyric(force) {
    启动时把上次听到的曲目和位置恢复出来，但不自动出声，按播放键继续。 */
 (function () {
   let resumeApplied = false; // 恢复是一次性动作，执行完立刻置位，任何路径都不会再跑第二遍
+  const resumeStart = Date.now();
   async function tryResume() {
     if (resumeApplied) return;
+    // 服务端现场（队列级）优先：它还在路上就先等它，别让本机断点抢先占住播放条
+    if (window.__sessPending && Date.now() - resumeStart < 9000) {
+      setTimeout(tryResume, 400);
+      return;
+    }
+    resumeApplied = true; // 一次性动作先置位，避免异步期间被再次触发
     try {
+      if (window.__sessRestoredFromServer) return;
       const raw = await invoke('resume_get');
       if (!raw) { resumeApplied = true; return; }
       const r = JSON.parse(raw);

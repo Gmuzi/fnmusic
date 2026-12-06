@@ -183,13 +183,26 @@
 
   // 界面偏好：服务端一份为准。启动/登录后拉一次，改动后推一次。
   // at 只增不减，避免旧机器的设置把新机器的覆盖回去。
-  const PREF_KEYS = ['theme', 'themeLight', 'lyricColor', 'lyricOnline', 'gapless', 'dlyricStyle'];
+  const PREF_KEYS = ['theme', 'themeLight', 'lyricColor', 'lyricOnline', 'gapless'];
+  // 桌面歌词样式在本机是 cfg.ui.dlyric，云端字段叫 dlyricStyle。
+  // 以前两边各写各的（前端读一个永远为空的 cfg.ui.dlyricStyle），
+  // 结果就是「设置好—同步了—重开又复原」。
+  const DLYRIC_STYLE_KEYS = ['fontSize', 'highlight', 'bgAlpha', 'karaoke', 'top', 'lock'];
   let prefPushTimer = null;
+
+  function dlyricStyleOf(ui) {
+    const d = (ui && ui.dlyric) || {};
+    const out = {};
+    for (const k of DLYRIC_STYLE_KEYS) if (d[k] !== undefined && d[k] !== null) out[k] = d[k];
+    return out;
+  }
 
   function prefPayload() {
     const ui = (state.cfg && state.cfg.ui) || {};
     const out = {};
     for (const k of PREF_KEYS) if (ui[k] !== undefined) out[k] = ui[k];
+    const ds = dlyricStyleOf(ui);
+    if (Object.keys(ds).length) out.dlyricStyle = ds;
     return out;
   }
 
@@ -215,26 +228,40 @@
         }
         return;
       }
-      if (rAt <= lAt) return;
       const patch = {};
       for (const k of PREF_KEYS) {
         if (remote[k] !== undefined && JSON.stringify(remote[k]) !== JSON.stringify(ui[k])) patch[k] = remote[k];
       }
-      state.cfg.ui = Object.assign({}, ui, patch, { uiAt: rAt, at: rAt });
-      try { await window.api.cfgSave(state.cfg); } catch (e) {}
-      if (Object.keys(patch).length) {
+      const remoteStyle = (remote.dlyricStyle && typeof remote.dlyricStyle === 'object') ? remote.dlyricStyle : null;
+      const localStyle = dlyricStyleOf(ui);
+      // 本机样式缺项（配置文件损坏/换机器/老数据只剩了坐标）→ 服务端那份用来补，
+      // 这一步不看时间戳，否则「重开还是默认值」这个毛病永远好不了。
+      const styleMissing = DLYRIC_STYLE_KEYS.some((k) => localStyle[k] === undefined);
+      const styleForce = !!remoteStyle && styleMissing && DLYRIC_STYLE_KEYS.some((k) => remoteStyle[k] !== undefined);
+      const styleDiff = !!remoteStyle && DLYRIC_STYLE_KEYS.some((k) => remoteStyle[k] !== undefined && JSON.stringify(remoteStyle[k]) !== JSON.stringify(localStyle[k]));
+      if (rAt <= lAt && !styleForce) return;
+      if (styleDiff || styleForce) patch.dlyricStyle = remoteStyle;
+      const plain = Object.assign({}, patch);
+      delete plain.dlyricStyle;
+      if (Object.keys(plain).length || rAt > lAt) {
+        state.cfg.ui = Object.assign({}, ui, plain, { uiAt: Math.max(rAt, lAt), at: Math.max(rAt, lAt) });
+        try { await window.api.cfgSave(state.cfg); } catch (e) {}
+      }
+      try {
+        const A = window.FNM && window.FNM.appearance;
+        if (A) {
+          if (patch.theme) A.ui.theme = patch.theme;
+          if (patch.themeLight) A.ui.themeLight = patch.themeLight;
+          if (patch.lyricColor) A.ui.lyricColor = patch.lyricColor;
+          try { A.applyTheme(A.ui.theme || 'green'); } catch (e) {}
+          try { if (A.applyLyricColor) A.applyLyricColor(A.ui.lyricColor || 'theme'); } catch (e) {}
+        }
+      } catch (e) { /* ignore */ }
+      if (patch.dlyricStyle && typeof patch.dlyricStyle === 'object') {
+        // dlyric_set 会把样式合并进 cfg.ui.dlyric 并推给歌词窗口，随后重新读一次配置保持内存一致
         try {
-          const A = window.FNM && window.FNM.appearance;
-          if (A) {
-            if (patch.theme) A.ui.theme = patch.theme;
-            if (patch.themeLight) A.ui.themeLight = patch.themeLight;
-            if (patch.lyricColor) A.ui.lyricColor = patch.lyricColor;
-            try { A.applyTheme(A.ui.theme || 'green'); } catch (e) {}
-            try { if (A.applyLyricColor) A.applyLyricColor(A.ui.lyricColor || 'theme'); } catch (e) {}
-          }
-          if (patch.dlyricStyle && typeof patch.dlyricStyle === 'object') {
-            await window.api.dlyricSet(patch.dlyricStyle);
-          }
+          await window.api.dlyricSet(patch.dlyricStyle);
+          state.cfg = await window.api.getConfig();
         } catch (e) { /* ignore */ }
       }
     } catch (e) { /* ignore */ }

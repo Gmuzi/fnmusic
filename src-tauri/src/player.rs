@@ -685,6 +685,10 @@ struct Engine {
     fade_len: f64,
     /// 上一次预载连接尝试失败的时刻：失败不放弃，隔一会儿再试，别一失败就整首没无缝
     pre_retry: Option<Instant>,
+    /// 「用户要的是暂停」这个意图。Sink 的暂停是异步生效的（建 Sink 那一刻
+    /// pause() 可能落在还没接上输出流的时候），光调一次 pause() 会漏，
+    /// 于是主循环每轮按这个意图强制对齐一次，保证暂停真的停住、不会自己响。
+    want_pause: bool,
 }
 
 impl Engine {
@@ -885,6 +889,7 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
         fade_t0: None,
         fade_len: 1.2,
         pre_retry: None,
+        want_pause: false,
     };
 
     let mut volume: f32 = 0.7;
@@ -908,6 +913,7 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                 // （暂停过、或刚播完，都满足），就会被当成续播，于是点歌变成从中间／从结尾开始。
                 // 续播改走 Cmd::Resume，Play 只负责干净的重新开播。
                 {
+                eng.want_pause = false;
                 eng.preload = None;
                 eng.prepared = None;
                 eng.fade_t0 = None;
@@ -957,6 +963,7 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                 eng.preload = None;
                 eng.prepared = None;
                 eng.fade_t0 = None;
+                eng.want_pause = true;
                 if let Some(old) = eng.fading.take() {
                     old.stop();
                 }
@@ -995,6 +1002,7 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
             }
             Ok(Cmd::Pause) => {
                 let pos = eng.position();
+                eng.want_pause = true;
                 if let Some(s) = eng.sink.as_ref() {
                     s.pause();
                 }
@@ -1012,6 +1020,7 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                 let was_paused = eng.started.is_none();
                 if let Some(s) = eng.sink.as_ref() {
                     s.play();
+                    eng.want_pause = false;
                     if was_paused {
                         eng.base = eng.paused_pos;
                         eng.started = Some(Instant::now());
@@ -1118,6 +1127,7 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                 if !src.is_empty() {
                     match eng.start(&src, if muted { 0.0 } else { volume }, target) {
                         Ok(_) => {
+                            eng.want_pause = was_paused;
                             if was_paused {
                                 if let Some(sk) = eng.sink.as_ref() {
                                     sk.pause();
@@ -1138,6 +1148,31 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // 暂停意图强制对齐：Sink 建好那一刻的 pause() 有时会落空（输出流还没接上），
+        // 结果「恢复现场/点暂停」之后声音自己响起来、进度自己往前走。
+        // 这里每轮都按意图校正一次，直到用户真的点播放（Cmd::Resume/Play 清掉意图）。
+        if eng.want_pause {
+            if let Some(s) = eng.sink.as_ref() {
+                if !s.is_paused() {
+                    let p = eng.position();
+                    s.pause();
+                    eng.paused_pos = p;
+                    eng.base = p;
+                    eng.started = None;
+                    if let Ok(mut st) = status.lock() {
+                        st.playing = true;
+                        st.paused = true;
+                        st.position = p;
+                    }
+                } else if eng.started.is_some() {
+                    // 停是停住了，但时间轴还挂在墙钟上：锚回暂停点，别让进度条偷偷走
+                    eng.paused_pos = eng.position();
+                    eng.base = eng.paused_pos;
+                    eng.started = None;
                 }
             }
         }

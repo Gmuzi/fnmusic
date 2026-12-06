@@ -46,6 +46,8 @@
     cloudSyncLibrary: () => invoke('cloud_sync_library'),
     cloudPrefsGet: () => invoke('cloud_prefs_get'),
     cloudPrefsPut: (prefs, at) => invoke('cloud_prefs_put', { prefs, at }),
+    cloudSessionGet: () => invoke('cloud_session_get'),
+    cloudSessionPut: (session, clientTs, device) => invoke('cloud_session_put', { session, clientTs, device }),
     dlyricSet: (patch) => invoke('dlyric_set', { patch }),
     pickFolder: () => invoke('local_pick'),
     scanFolder: (dir) => invoke('local_scan', { dir }),

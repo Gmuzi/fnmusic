@@ -1764,6 +1764,7 @@
     const s = queue[qi];
     if (!s) return;
     pushProgress(true);
+    act.preload = 'auto';
     act.src = streamUrl(s, qualityFor());
     act.currentTime = 0;
     if (!sleepFading) act.volume = 1;
@@ -1771,7 +1772,63 @@
     paintNow(s);
     preparedId = '';
     preloadNext();
+    saveSess(true);
     // 计次不在这里做：和 Windows 端对齐成「单曲满 20 秒记 1 次」，见 playCountTick()
+  }
+
+  /* ================= 上次播放现场 =================
+     队列、当前第几首、播放到几分几秒、单曲/随机，都存 localStorage。
+     刷新或关掉浏览器再打开能回到原处（不自动出声，等用户点播放）。
+     曲库 id 会对不上就不还原，避免放出一堆空壳。 */
+  const LS_SESS = 'fnm_sess';
+  let sessSavedAt = 0, sessRestored = false;
+
+  function saveSess(force) {
+    const now = Date.now();
+    if (!force && now - sessSavedAt < 2000) return;
+    if (!queue.length) return;
+    sessSavedAt = now;
+    try {
+      localStorage.setItem(LS_SESS, JSON.stringify({
+        ids: queue.map((s) => s.id).slice(0, 1000),
+        qi: qi,
+        t: act.currentTime || 0,
+        mode: mode,
+        shuffle: shuffleOn,
+        at: now
+      }));
+    } catch (e) {}
+  }
+
+  function restoreSess() {
+    if (sessRestored || queue.length) return;
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(LS_SESS) || 'null'); } catch (e) {}
+    if (!d || !Array.isArray(d.ids) || !d.ids.length || !songs.length) return;
+    sessRestored = true;
+    const byId = new Map(songs.map((s) => [s.id, s]));
+    const arr = d.ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!arr.length) return;
+    queue = arr;
+    qi = Math.max(0, Math.min(Number(d.qi) || 0, arr.length - 1));
+    mode = d.mode === 'single' ? 'single' : 'list';
+    shuffleOn = !!d.shuffle;
+    paintMode();
+    $('#shShuffle').style.color = shuffleOn ? '#e57840' : '';
+    // 只取元信息，不预下载整首（省流）
+    act.preload = 'metadata';
+    act.src = streamUrl(queue[qi], qualityFor());
+    const t = Number(d.t) || 0;
+    $('#ct').textContent = fmt(t);
+    act.addEventListener('loadedmetadata', function once() {
+      act.removeEventListener('loadedmetadata', once);
+      if (!act.duration) return;
+      if (t > 1 && t < act.duration - 2) { try { act.currentTime = t; } catch (e) {} }
+      $('#dt').textContent = fmt(act.duration);
+      paintProgress(act.currentTime / act.duration);
+    });
+    paintNow(queue[qi]);
+    // 副标题保持正常的「歌手 · 专辑」，状态靠进度条停在原处 + 播放键表达
   }
 
   function nextIndex() {
@@ -1901,6 +1958,10 @@
     sleepArm();
   });
 
+  // 关页面/切后台前把现场再落一次，防止最后两秒的进度丢
+  window.addEventListener('pagehide', () => saveSess(true));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveSess(true); });
+
   function renderQueue() {
     $('#qCnt').textContent = queue.length ? (qi + 1) + ' / ' + queue.length : '';
     const badge = $('#qBadge');
@@ -1941,6 +2002,7 @@
       document.body.classList.remove('playing');
       try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
       pushProgress(true);
+      saveSess(true);
     });
     el.addEventListener('loadedmetadata', () => {
       if (el !== act) return;
@@ -1957,6 +2019,7 @@
       if (!drag && el.duration) paintProgress(el.currentTime / el.duration);
       if (el.duration && el.duration - el.currentTime < 12 && !preparedId) preloadNext();
       syncLyric(el.currentTime);
+      saveSess(); // 每 2 秒最多落一次，刷新回来能接着放
     });
     el.addEventListener('ended', () => {
       if (el !== act) return;
@@ -2004,8 +2067,8 @@
   if (sheetAdd) sheetAdd.addEventListener('click', () => { const s = queue[qi]; if (s) openPicker(s.id); });
 
   function paintMode() { $('#shMode').style.color = mode === 'single' ? '#e57840' : ''; }
-  $('#shMode').addEventListener('click', () => { mode = mode === 'single' ? 'list' : 'single'; paintMode(); });
-  $('#shShuffle').addEventListener('click', () => { shuffleOn = !shuffleOn; $('#shShuffle').style.color = shuffleOn ? '#e57840' : ''; });
+  $('#shMode').addEventListener('click', () => { mode = mode === 'single' ? 'list' : 'single'; paintMode(); saveSess(true); });
+  $('#shShuffle').addEventListener('click', () => { shuffleOn = !shuffleOn; $('#shShuffle').style.color = shuffleOn ? '#e57840' : ''; saveSess(true); });
 
   function openSheet() { renderQueue(); $('#sheet').classList.add('show'); }
 
@@ -2261,6 +2324,7 @@
       $('#scanText').textContent = songs.length + ' 首';
       paintSyncText();
       paintLib();
+      restoreSess(); // 曲库到位了才还原上次的队列与进度
       if (force) doSearch($('#qSearch').value || '');
       pullPrefs(); // 界面偏好跟着账号走，不跟浏览器缓存走
     } catch (e) {

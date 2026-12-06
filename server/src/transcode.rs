@@ -12,6 +12,7 @@ use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
+#[derive(Clone)]
 pub struct Transcode {
     pub dir: PathBuf,
     ffmpeg: String,
@@ -59,6 +60,35 @@ impl Transcode {
 
     fn usable(p: &Path) -> bool {
         std::fs::metadata(p).map(|m| m.len() > 1024).unwrap_or(false)
+    }
+
+    /// 已经有可用缓存（预热用来跳过，不用真的转一遍）
+    pub fn cached(&self, url: &str) -> bool {
+        Self::usable(&self.dir.join(format!("{}_aac128.m4a", Self::key(url))))
+    }
+
+    /// 已经判过"转不出来"，不会再试
+    pub fn failed_mark(&self, url: &str) -> bool {
+        self.dir
+            .join(format!("{}_aac128.failed", Self::key(url)))
+            .exists()
+    }
+
+    /// 缓存目录现状：(文件数, 字节数)。给设置页显示"已占多少"。
+    pub fn stats(&self) -> (u64, u64) {
+        let mut n = 0u64;
+        let mut bytes = 0u64;
+        if let Ok(rd) = std::fs::read_dir(&self.dir) {
+            for e in rd.flatten() {
+                if let Ok(m) = e.metadata() {
+                    if m.is_file() {
+                        n += 1;
+                        bytes += m.len();
+                    }
+                }
+            }
+        }
+        (n, bytes)
     }
 
     /// 拿到 128k AAC 缓存文件路径；转不出来（ffmpeg 缺失 / 源文件损坏）返回 None，调用方回退原始流。

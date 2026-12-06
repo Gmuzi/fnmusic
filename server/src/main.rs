@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, convert::Infallible, sync::Arc};
 
 mod dav;
+mod prewarm;
 mod store;
 mod transcode;
 
@@ -30,6 +31,8 @@ struct App {
     cover_dir: std::path::PathBuf,
     /// 省流用的 128k AAC 缓存（ffmpeg 不在就整体降级）
     transcode: Option<transcode::Transcode>,
+    /// 后台预热全部 AAC 的进度
+    prewarm: prewarm::Prewarm,
     /// 播放现场变更广播：payload = {"uid":..,"anchor":{..}}，SSE 按 uid 过滤
     tx: tokio::sync::broadcast::Sender<String>,
 }
@@ -967,6 +970,115 @@ async fn lyric(
         .unwrap()
 }
 
+/* ---------------- 后台预热整库 AAC ---------------- */
+
+/// 起一次全库预热。已经在跑就不再起第二个，直接把当前进度回给调用方（幂等）。
+async fn transcode_prewarm_start(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let _uid = uid_of(&app, &h)?;
+    let tc = match app.transcode.clone() {
+        Some(t) => t,
+        None => return Err(err(StatusCode::SERVICE_UNAVAILABLE, "未启用转码：容器里没有 ffmpeg")),
+    };
+    let urls: Vec<String> = app
+        .st
+        .songs_all(None, 1_000_000)
+        .iter()
+        .filter_map(|s| s.get("url").and_then(|v| v.as_str()).map(|x| x.to_string()))
+        .collect();
+    if urls.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "曲库是空的，先扫库"));
+    }
+    if !app.prewarm.try_start(urls.len()) {
+        return Ok(Json(app.prewarm.snapshot()));
+    }
+    let app2 = app.clone();
+    tokio::spawn(async move { prewarm_run(app2, tc, urls).await });
+    Ok(Json(app.prewarm.snapshot()))
+}
+
+async fn transcode_prewarm_status(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let _uid = uid_of(&app, &h)?;
+    let mut v = app.prewarm.snapshot();
+    // 缓存目录现状（文件数/占用），顺带让设置页能标"已占 3.4GB"
+    if let Some(tc) = app.transcode.as_ref() {
+        let tc = tc.clone();
+        let (n, bytes) = tokio::task::spawn_blocking(move || tc.stats())
+            .await
+            .unwrap_or((0, 0));
+        v["files"] = json!(n);
+        v["bytes"] = json!(bytes);
+    }
+    Ok(Json(v))
+}
+
+async fn transcode_prewarm_stop(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let _uid = uid_of(&app, &h)?;
+    app.prewarm.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(Json(app.prewarm.snapshot()))
+}
+
+/// 真正的搬运工。开 3 条 lane 轮着喂 `ensure`，真实并发由 transcode 里的信号量卡住（默认 2），
+/// 好处是预热和正常点播抢同一个队列，不会出现"预热把 ffmpeg 占满，用户点歌要等"。
+async fn prewarm_run(app: Arc<App>, tc: transcode::Transcode, urls: Vec<String>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let idx = Arc::new(AtomicU64::new(0));
+    let mut lanes = Vec::new();
+    for _ in 0..3 {
+        let app = app.clone();
+        let tc = tc.clone();
+        let urls = urls.clone();
+        let idx = idx.clone();
+        lanes.push(tokio::spawn(async move {
+            loop {
+                if app.prewarm.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let i = idx.fetch_add(1, Ordering::SeqCst) as usize;
+                if i >= urls.len() {
+                    break;
+                }
+                let url = &urls[i];
+                if tc.cached(url) {
+                    app.prewarm.skip.fetch_add(1, Ordering::SeqCst);
+                    app.prewarm.done.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+                if tc.failed_mark(url) {
+                    // 以前就转不出来的（坏文件/超时），别再烧 CPU
+                    app.prewarm.fail.fetch_add(1, Ordering::SeqCst);
+                    app.prewarm.done.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+                app.prewarm.set_cur(url);
+                let ok = match app.media.path_of(url) {
+                    Some(src) => tc.ensure(&src, url).await.is_some(),
+                    None => false,
+                };
+                if ok {
+                    app.prewarm.ok.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    app.prewarm.fail.fetch_add(1, Ordering::SeqCst);
+                }
+                app.prewarm.done.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+    }
+    for l in lanes {
+        let _ = l.await;
+    }
+    app.prewarm.finish();
+    tracing::info!("预热结束: {}", app.prewarm.snapshot());
+}
+
 /* ---------------- 目录扫描建索引 ---------------- */
 
 const AUDIO_EXTS: &[&str] = &["flac", "mp3", "m4a", "aac", "wav", "ogg", "opus", "ape", "wma"];
@@ -1722,6 +1834,7 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         cover_dir,
         // 只有本地目录模式才有源文件可转；WebDAV 模式整体降级为直出
         transcode: Some(transcode::Transcode::new(&db)),
+        prewarm: prewarm::Prewarm::new(),
         tx: tokio::sync::broadcast::channel(64).0,
     });
 
@@ -1780,6 +1893,8 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         .route("/api/playlist/:id/remove", post(playlist_remove_song))
         .route("/api/playlist/:id/set", post(playlist_set))
         .route("/api/stream/:id", get(stream))
+        .route("/api/transcode/prewarm", post(transcode_prewarm_start).get(transcode_prewarm_status))
+        .route("/api/transcode/prewarm/stop", post(transcode_prewarm_stop))
         .route("/api/cover/:id", get(cover))
         .route("/api/lyric/:id", get(lyric))
         // 静态小文件：图标 / manifest / service worker（换文件不用改代码，放 FNM_WEB 目录即可）

@@ -7,7 +7,7 @@
 
 // 改 UI 后要改这一行（触发本 crate 重编 → 重新嵌入 ui/）
 #[allow(dead_code)]
-const BUILD_STAMP: &str = "20261206-1930-ghost3";
+const BUILD_STAMP: &str = "20261206-2010-lease";
 
 /// 关掉 WebView2 自带的那套右键菜单（返回 / 刷新 / 另存为 / 打印 / 更多工具）。
 /// 页面里自己画的右键菜单（歌单、歌曲行）走的是 DOM 的 contextmenu，不受影响。

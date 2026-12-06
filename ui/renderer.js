@@ -1288,7 +1288,17 @@ const SYNC = (function () {
   function applyAnchor(a) {
     if (!a || !a.seq) return;
     if (anchor && a.epoch === anchor.epoch && a.seq <= anchor.seq) return;
+    // 幽灵现场：出声端每 5 秒一次心跳，20 秒没动静就当它已经停了。
+    // 不然手机/电脑关掉没来得及 release，另一端会一直跟着一首没有声音的歌。
+    const age = nowMs() - (a.server_ms || 0);
+    if (a.playing && age > 20000) {
+      let p = (a.pos_ms || 0) + age * (a.rate || 1);
+      const dur = a.dur_ms || 0;
+      if (dur > 0) p = Math.min(p, dur);
+      a = Object.assign({}, a, { playing: false, pos_ms: Math.round(p), owner: '', stale: true });
+    }
     anchor = a;
+    lastAnchorAt = Date.now();
     epoch = a.epoch || 0;
     if (a.owner === 'desktop') {
       if (role !== 'owner') enterOwner();
@@ -1313,6 +1323,18 @@ const SYNC = (function () {
       role = 'idle';
       hideBar();
     }
+    if (role === 'follow') enterIdle();
+  }
+
+  /* 本机没收到新帧时也要能发现「对面其实已经停了」：20 秒没心跳就当暂停 */
+  function reapStale() {
+    if (!anchor || !anchor.playing) return;
+    const age = nowMs() - (anchor.server_ms || 0);
+    if (age <= 20000) return;
+    let p = (anchor.pos_ms || 0) + age * (anchor.rate || 1);
+    const dur = anchor.dur_ms || 0;
+    if (dur > 0) p = Math.min(p, dur);
+    anchor = Object.assign({}, anchor, { playing: false, pos_ms: Math.round(p), owner: '', stale: true });
     if (role === 'follow') enterIdle();
   }
 
@@ -1564,7 +1586,12 @@ const SYNC = (function () {
       setTimeout(() => push(false, true), 800);
     }
     setInterval(() => clockSync(2), 600000);                 // 10 分钟续校时钟
-    setInterval(() => { if (!isOwner()) refreshAnchor(); }, 30000);  // SSE 兜底
+    setInterval(() => { if (!isOwner()) refreshAnchor(); }, 10000);  // SSE 兜底
+    setInterval(reapStale, 5000);                                    // 幽灵现场兜底
+    // 有人在放却 15 秒收不到推送：SSE 大概哑了，主动补一次，别停在旧位置
+    setInterval(() => {
+      if (anchor && anchor.playing && Date.now() - lastAnchorAt > 15000) refreshAnchor();
+    }, 6000);
     setInterval(() => { if (role === 'owner' && !audio.paused) push(true, false); }, 5000);
     // 看门狗：本机真的在出声、但现场不是自己的（被释放/被抢后掉队）→ 立刻认领，
     // 否则这台就是个服务端看不见的隐形播放器，另一端也就跟着放另一首。

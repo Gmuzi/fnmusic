@@ -2202,6 +2202,8 @@ const SYNC = (function () {
       if (idx >= 0 && idx !== qi) { qi = idx; }
       const s = queue[qi];
       if (s) paintNow(s);
+      // 歌名在 enterFollow 之后才对齐，提示条要跟着补一次，别只显示「电脑正在播放 · 」
+      if (isFollowing()) showBar(peerName + '正在播放 · ' + (s ? (s.title || '') : ''));
     }
     if (!a.playing) {
       // 对方暂停了：界面停在原位，播放键显示暂停态
@@ -2245,6 +2247,14 @@ const SYNC = (function () {
   function applyAnchor(a, isSelf) {
     if (!a || !a.seq) return;
     if (anchor && a.epoch === anchor.epoch && a.seq <= anchor.seq) return;
+    // 幽灵现场：出声端 5 秒一次心跳，20 秒没动静就当它停了，别一直跟着没声音的歌
+    const age = nowMs() - (a.server_ms || 0);
+    if (a.playing && age > 20000) {
+      let p = (a.pos_ms || 0) + age * (a.rate || 1);
+      const dur = a.dur_ms || 0;
+      if (dur > 0) p = Math.min(p, dur);
+      a = Object.assign({}, a, { playing: false, pos_ms: Math.round(p), owner: '', stale: true });
+    }
     anchor = a;
     epoch = a.epoch || 0;
     if (a.owner && a.owner === devId) { enterOwner(); return; }
@@ -2362,6 +2372,18 @@ const SYNC = (function () {
     try { await api('/api/session/release', { method: 'POST', body: JSON.stringify(body) }); } catch (e) {}
   }
 
+  /* SSE 活着也可能再也收不到帧（对面关了页面）：本地兜底，20 秒没心跳当暂停 */
+  function reapStale() {
+    if (!anchor || !anchor.playing) return;
+    const age = nowMs() - (anchor.server_ms || 0);
+    if (age <= 20000) return;
+    let p = (anchor.pos_ms || 0) + age * (anchor.rate || 1);
+    const dur = anchor.dur_ms || 0;
+    if (dur > 0) p = Math.min(p, dur);
+    anchor = Object.assign({}, anchor, { playing: false, pos_ms: Math.round(p), owner: '', stale: true });
+    if (isFollowing()) enterIdle();
+  }
+
   /* ---------- 拉一次现场（SSE 没连上时的兜底） ---------- */
   async function refreshAnchor() {
     let r;
@@ -2370,11 +2392,14 @@ const SYNC = (function () {
   }
 
   /* ---------- SSE：有推送就推送，断了自动重连 ---------- */
+  let streamCtrl = null;
+  let lastFrameAt = 0;
   async function startStream() {
     if (!token) return;
     let backoff = 1500;
     for (;;) {
       const ctrl = new AbortController();
+      streamCtrl = ctrl;
       try {
         const res = await fetch(withBase('/api/session/stream'), {
           headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' },
@@ -2383,6 +2408,7 @@ const SYNC = (function () {
         });
         if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
         sseAlive = true;
+        lastFrameAt = Date.now();
         backoff = 1500;
         const reader = res.body.getReader();
         const dec = new TextDecoder();
@@ -2399,7 +2425,9 @@ const SYNC = (function () {
             if (!line) continue;
             let msg;
             try { msg = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
-            if (msg && msg.anchor) applyAnchor(msg.anchor, msg.uid !== myUid ? true : false);
+            // 同一个账号两端都在线：uid 一样不代表这帧是自己发的，
+            // 是否「自己」交给 applyAnchor 用 owner === devId 判断
+            if (msg && msg.anchor) { lastFrameAt = Date.now(); applyAnchor(msg.anchor); }
           }
         }
       } catch (e) { /* 断了就退避重连 */ }
@@ -2512,6 +2540,15 @@ const SYNC = (function () {
     if (!isOwner() && !isFollowing() && anchor && anchor.song_id) { try { followTo(anchor); } catch (e) {} }
     startStream();
     setInterval(() => { if (!sseAlive) refreshAnchor(); }, 8000);
+    setInterval(reapStale, 5000);
+    // 明明有人在放却 15 秒收不到一帧 = 这条流其实已经哑了，掐掉重连（否则界面会停在旧位置）
+    setInterval(() => {
+      if (!sseAlive || !streamCtrl) return;
+      if (anchor && anchor.playing && Date.now() - lastFrameAt > 15000) {
+        try { streamCtrl.abort(); } catch (e) {}
+        refreshAnchor();
+      }
+    }, 6000);
   }
   let syncTimer = 0;
 
@@ -2522,6 +2559,8 @@ const SYNC = (function () {
     push, ack, release, refreshAnchor,
     afterTrackStart, tickWhileOwner, onSeek, onPlayState,
     setUid, labelOf,
+    debug: () => ({ role: role, devId: devId, epoch: epoch, offset: offset, peer: peerName,
+      sseAlive: sseAlive, anchor: anchor }),
     get active() { return syncOn; }
   };
 })();

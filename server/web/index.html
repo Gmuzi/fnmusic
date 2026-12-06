@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#f4efe4">
 <meta name="description" content="飞牛音乐 · 自建 NAS 音乐库的网页播放器，支持无损串流、歌词、听歌统计。">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -35,7 +35,7 @@ try {
     --serif:"Noto Serif SC","Songti SC",Georgia,serif;
     --bar-h:64px; --tab-h:56px;
   }
-  html,body{height:100%; width:100%; max-width:100%; overflow-x:hidden}
+  html,body{height:100%; width:100%; max-width:100%; overflow-x:hidden; -webkit-text-size-adjust:100%; text-size-adjust:100%; touch-action:manipulation}
   body{
     font-family:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
     background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased;
@@ -73,7 +73,7 @@ try {
 
   /* ---- 内容 ---- */
   .content{
-    flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 16px calc(var(--bar-h) + var(--tab-h) + 26px);
+    flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 16px calc(var(--bar-h) + var(--tab-h) + env(safe-area-inset-bottom) + 26px);
     -webkit-overflow-scrolling:touch; overscroll-behavior:contain;
   }
   .page{display:none}
@@ -190,7 +190,7 @@ try {
 
   /* ---- 底部播放条 ---- */
   .playerbar{
-    position:fixed; left:0; right:0; bottom:var(--tab-h); z-index:20;
+    position:fixed; left:0; right:0; bottom:calc(var(--tab-h) + env(safe-area-inset-bottom)); z-index:20;
     max-width:720px; margin:0 auto; height:var(--bar-h);
     display:flex; align-items:center; gap:10px; padding:0 12px;
     background:var(--bar); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);

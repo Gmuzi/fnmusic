@@ -677,6 +677,17 @@
       </div>
 
       <div class="set-group">
+        <div class="set-label">播放</div>
+        <div class="set-card">
+          <div class="set-item" id="rowSleep">
+            <span class="si-ico" style="background:linear-gradient(145deg,#8b8fb0,#666a8c)"><svg viewBox="0 0 24 24"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></span>
+            <span class="si-main"><span class="si-t">睡眠定时</span><span class="si-s" id="sleepSub">到点前淡出 15 秒再暂停</span></span>
+            <span class="si-v" id="sleepVal">关</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-group">
         <div class="set-label">存储</div>
         <div class="set-card">
           <div class="set-item" id="rowCache">
@@ -1755,6 +1766,7 @@
     pushProgress(true);
     act.src = streamUrl(s, qualityFor());
     act.currentTime = 0;
+    if (!sleepFading) act.volume = 1;
     act.play().catch(() => {});
     paintNow(s);
     preparedId = '';
@@ -1822,6 +1834,73 @@
     act.paused ? act.play().catch(() => {}) : act.pause();
   }
 
+  /* ================= 睡眠定时 =================
+     点一下切一档：关 → 15 → 30 → 45 → 60 → 90 分钟 → 播完这首停 → 关。
+     分钟档在最后 15 秒线性把音量收到 0 再暂停（和桌面端一致）；
+     网页端本来没有音量概念，这里只动 act.volume，收尾一律复位成 1。 */
+  const SLEEP_STEPS = [0, 15, 30, 45, 60, 90, -1];
+  let sleepStep = 0;       // 当前档位：分钟数，-1 = 播完这首停，0 = 关
+  let sleepEnd = 0;        // 到点时间戳
+  let sleepTimer = null;
+  let sleepFading = false;
+
+  function sleepLeft() { return sleepEnd ? Math.max(0, sleepEnd - Date.now()) : 0; }
+
+  function sleepClear() {
+    if (sleepTimer) { clearInterval(sleepTimer); sleepTimer = null; }
+    sleepFading = false;
+    sleepEnd = 0;
+    try { act.volume = 1; } catch (e) {}
+  }
+
+  function sleepArm() {
+    sleepClear();
+    if (sleepStep > 0) {
+      sleepEnd = Date.now() + sleepStep * 60000;
+      sleepTimer = setInterval(sleepTick, 1000);
+    }
+    sleepPaint();
+  }
+
+  function sleepTick() {
+    const left = sleepLeft();
+    if (left <= 0) {
+      sleepStep = 0;
+      sleepClear();
+      try { act.pause(); } catch (e) {}
+      sleepPaint();
+      return;
+    }
+    if (left <= 15000) {
+      sleepFading = true;
+      try { act.volume = Math.max(0, left / 15000); } catch (e) {}
+    }
+    sleepPaint();
+  }
+
+  function sleepPaint() {
+    const v = $('#sleepVal'), sub = $('#sleepSub');
+    if (!v || !sub) return;
+    if (sleepStep === 0) {
+      v.textContent = '关';
+      sub.textContent = '到点前淡出 15 秒再暂停';
+    } else if (sleepStep === -1) {
+      v.textContent = '播完这首';
+      sub.textContent = '当前这首结束后停止，不再往下切';
+    } else {
+      const left = sleepLeft();
+      const m = Math.floor(left / 60000), sec = Math.floor((left % 60000) / 1000);
+      v.textContent = m + ':' + String(sec).padStart(2, '0');
+      sub.textContent = sleepStep + ' 分钟后停止' + (sleepFading ? ' · 正在淡出' : '');
+    }
+  }
+
+  $('#rowSleep')?.addEventListener('click', () => {
+    const i = SLEEP_STEPS.indexOf(sleepStep);
+    sleepStep = SLEEP_STEPS[(i + 1) % SLEEP_STEPS.length];
+    sleepArm();
+  });
+
   function renderQueue() {
     $('#qCnt').textContent = queue.length ? (qi + 1) + ' / ' + queue.length : '';
     const badge = $('#qBadge');
@@ -1879,7 +1958,13 @@
       if (el.duration && el.duration - el.currentTime < 12 && !preparedId) preloadNext();
       syncLyric(el.currentTime);
     });
-    el.addEventListener('ended', () => { if (el === act) { pushProgress(true); advance(true); } });
+    el.addEventListener('ended', () => {
+      if (el !== act) return;
+      pushProgress(true);
+      // 睡眠定时选了「播完这首停」：这一首放完就收工，不再往下切
+      if (sleepStep === -1) { sleepStep = 0; sleepClear(); sleepPaint(); return; }
+      advance(true);
+    });
   }
   bind(A); bind(B);
 

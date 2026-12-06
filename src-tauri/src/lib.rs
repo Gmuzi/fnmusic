@@ -7,7 +7,7 @@
 
 // 改 UI 后要改这一行（触发本 crate 重编 → 重新嵌入 ui/）
 #[allow(dead_code)]
-const BUILD_STAMP: &str = "20261206-1520-cover-sess";
+const BUILD_STAMP: &str = "20261206-1700-sync";
 
 /// 关掉 WebView2 自带的那套右键菜单（返回 / 刷新 / 另存为 / 打印 / 更多工具）。
 /// 页面里自己画的右键菜单（歌单、歌曲行）走的是 DOM 的 contextmenu，不受影响。
@@ -83,6 +83,7 @@ mod player;
 mod podcast;
 mod radio;
 mod scrape;
+mod sync;
 mod tail;
 mod source;
 pub mod platform;
@@ -340,6 +341,14 @@ pub fn run() {
             api::cloud_prefs_put,
             api::cloud_session_get,
             api::cloud_session_put,
+            sync::sync_now,
+            sync::sync_anchor,
+            sync::sync_claim,
+            sync::sync_ack,
+            sync::sync_beat,
+            sync::sync_release,
+            sync::sync_stream_start,
+            sync::sync_stream_stop,
             api::cloud_stats_get,
             api::cloud_stats_put,
             api::stats_legacy_read,
@@ -352,6 +361,8 @@ pub fn run() {
             api::net_identify,
             api::win_action,
             api::player_play,
+            api::player_play_at,
+            api::player_duck,
             api::player_pause,
             api::player_resume,
             api::player_toggle,

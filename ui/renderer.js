@@ -934,6 +934,7 @@ function histSong(entry) {
 }
 
 function playAt(index, queue, opts) {
+  if (typeof syncInterceptPlayAt === 'function' && syncInterceptPlayAt(index, queue, opts)) return;
   if (!queue || !queue.length) return;
   state.queue = queue.slice();
   state.idx = index;
@@ -1009,6 +1010,8 @@ function sessSnapshot() {
 // 切歌/暂停立刻推，播放中最多 5 秒一次（和网页端同一套节流逻辑）
 function sessPush(force) {
   if (!window.api || !window.api.cloudSessionPut) return;
+  // 新客户端走锚点通道（sync_beat），不再写 legacy 快照，避免两个通道互相打架
+  if (typeof SYNC !== 'undefined' && (SYNC.active() || SYNC.claiming())) return;
   if (!state.queue.length || state.idx < 0) return;
   // 刚被别人接管现场时别回推：否则两边轮流改设备名，白折腾
   if (window.__sessAdopting) return;
@@ -1099,6 +1102,7 @@ let sessPullAt = 0;
 setInterval(async () => {
   try {
     if (!window.api || !window.api.cloudSessionGet) return;
+    if (typeof SYNC !== 'undefined' && SYNC.active()) return;
     if (!audio.paused || !state.queue.length || document.hidden) return;
     if (Date.now() - sessPullAt < 10000) return;
     sessPullAt = Date.now();
@@ -1117,8 +1121,455 @@ setInterval(async () => {
   } catch (e) { /* ignore */ }
 }, 10000);
 
-const coverCache = new Map();
-// 取封面（带内存缓存）：优先内嵌图，取不到再由 Rust 端找同目录 cover.jpg
+/* ======================= 播放现场同步（桌面端） =======================
+   方案 A：一台出声，其余设备静音跟随（歌词、进度同步），点「在这里播放」才接管。
+   服务端是唯一数据源：锚点(anchor) 在服务端，本机只在三种身份之间切换：
+     owner  —— 本机在放：上报位置，随心跳重锚定
+     follow —— 别的设备在放：后端暂停 + 静音，界面按锚点画进度和歌词
+     idle   —— 谁都没在放
+   任何改变可听位置的动作（play/pause/seek/切歌）立即写锚点，自然播放 5 秒一次。
+   ==================================================================== */
+const SYNC = (function () {
+  const api = window.api || {};
+  let role = 'idle';
+  let anchor = null;
+  let epoch = 0;
+  let offset = 0;                 // serverNow = Date.now() + offset
+  let startupMs = 350;            // 本机起播耗时（接管时提前定位用）
+  let latencyMs = 35;             // 输出延迟
+  let lagMs = Number(localStorage.getItem('fnm.sync.lag') || 0) || 0;
+  let beatAt = 0;
+  let busy = false;
+  let peer = '';
+  let barEl = null;
+  let revoke = null;              // { timer, until }
+  let shown = '';                 // 已刷新到界面的 song id
+  let claiming = false;           // 正在抢权：这段时间内 legacy 通道必须闭嘴
+  let streamAlive = false;        // SSE 是否连着
+  let lastAnchorAt = 0;           // 最近一次收到锚点的时间戳
+
+  const nowMs = () => Date.now() + offset;
+  const isOwner = () => role === 'owner';
+  const isFollowing = () => role === 'follow';
+  const active = () => role !== 'idle';
+
+  const labelOf = (id) => {
+    if (!id) return '另一台设备';
+    if (id === 'desktop') return '电脑';
+    if (id.indexOf('web') === 0) return '手机浏览器';
+    if (id.indexOf('iphone') === 0 || id.indexOf('ios') === 0) return 'iPhone';
+    return id;
+  };
+
+  function durMs() {
+    if (anchor && anchor.dur_ms) return anchor.dur_ms;
+    const d = audio.duration;
+    return (d && isFinite(d)) ? Math.round(d * 1000) : 0;
+  }
+
+  // 「现在应该听到的位置」：播放中按服务端时钟外推，暂停就停在锚点
+  function posMs() {
+    if (!anchor) return Math.round((audio.currentTime || 0) * 1000);
+    let p = anchor.playing ? anchor.pos_ms + (nowMs() - anchor.server_ms) * (anchor.rate || 1) : anchor.pos_ms;
+    const d = durMs();
+    if (d > 0) p = Math.min(p, d);
+    return Math.max(0, Math.round(p));
+  }
+
+  // 本机真正听到的位置：Sink 已消费位置 - 输出延迟 - 手动补偿
+  function heardMs() {
+    const base = (typeof audio.heardMs === 'function') ? audio.heardMs() : Math.round((audio.currentTime || 0) * 1000);
+    return Math.max(0, Math.round(base - latencyMs - lagMs));
+  }
+
+  /* ---------- 时钟：采样三次，取往返最小的一次 ---------- */
+  async function clockSync(times) {
+    if (!api.syncNow) return;
+    let best = null;
+    for (let i = 0; i < (times || 3); i++) {
+      let r;
+      try { r = await api.syncNow(); } catch (e) { return; }
+      if (!r || !r.ok) return;
+      const rtt = r.t1 - r.t0;
+      const off = r.server_ms + rtt / 2 - (r.t0 + r.t1) / 2;
+      if (!best || rtt < best.rtt) best = { rtt: rtt, off: off };
+    }
+    if (best) offset = best.off;
+  }
+
+  /* ---------- 顶部提示条：谁在放 + 接管/切回 ---------- */
+  function bar() {
+    if (barEl && document.body.contains(barEl)) return barEl;
+    barEl = document.createElement('div');
+    barEl.id = 'syncBar';
+    barEl.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:90;display:none;'
+      + 'align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:14px;'
+      + 'background:rgba(24,20,17,.93);color:#f4e9dc;font:13px/1.4 "Microsoft YaHei",sans-serif;'
+      + 'box-shadow:0 8px 28px rgba(0,0,0,.42);-webkit-app-region:no-drag';
+    barEl.innerHTML = '<span id="syncBarText" style="max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>'
+      + '<button id="syncBarBtn" style="border:0;border-radius:10px;padding:5px 12px;font:600 13px "Microsoft YaHei",sans-serif;background:#e57840;color:#fff;cursor:pointer">在这里播放</button>';
+    document.body.appendChild(barEl);
+    barEl.querySelector('#syncBarBtn').addEventListener('click', () => {
+      if (revoke) cancelRevoke(true);
+      else takeOver();
+    });
+    return barEl;
+  }
+  function showBar(text, btn) {
+    const el = bar();
+    el.querySelector('#syncBarText').textContent = text;
+    el.querySelector('#syncBarBtn').textContent = btn || '在这里播放';
+    el.style.display = 'flex';
+  }
+  function hideBar() { if (barEl) barEl.style.display = 'none'; }
+
+  /* ---------- 跟随：不出声，按锚点画进度和歌词 ---------- */
+  function followTrack(a) {
+    const id = a.song_id;
+    if (!id) return;
+    let idx = state.queue.findIndex((s) => s && s.id === id);
+    if (idx < 0) {
+      const s = state.songs.find((x) => x.id === id);
+      if (!s) return;
+      state.queue = [s];
+      state.idx = 0;
+      idx = 0;
+    }
+    if (idx !== state.idx) state.idx = idx;
+    const song = state.queue[state.idx];
+    if (!song) return;
+    if (shown !== song.id) {
+      shown = song.id;
+      $('#npTitle').textContent = song.title;
+      $('#npArtist').textContent = artistLine(song);
+      try { paintCover(song); } catch (e) {}
+      try { $('#btnFav').classList.toggle('on', state.fav.has(song.id)); } catch (e) {}
+      if (window.FNM) window.FNM.setTrack({ song: song, idx: state.idx, src: songUrl(song), title: song.title, artist: song.artist });
+      if (window.FNM) window.FNM.requestLyric(song);
+      try { markPlayingRow(); } catch (e) {}
+    }
+    if (a.dur_ms > 0) $('#totalTime').textContent = fmtTime(a.dur_ms / 1000);
+  }
+
+  function enterFollow(a) {
+    role = 'follow';
+    peer = labelOf(a.owner);
+    // 静音跟随：后端立刻静音并暂停，本机不拉流、不出声
+    try { if (typeof audio.adopt === 'function') audio.adopt(''); } catch (e) {}
+    try { audio.pause(); } catch (e) {}
+    try { invoke('player_duck', { on: true }); } catch (e) {}
+    try { invoke('player_pause'); } catch (e) {}
+    followTrack(a);
+    // 换成虚拟时钟：进度条、歌词、时间全按锚点走
+    audio.virtual(() => posMs() / 1000, (a.dur_ms || 0) / 1000);
+    showBar(peer + '正在播放 · ' + ((state.queue[state.idx] || {}).title || ''));
+    try { invoke('js_note', { msg: 'SYNC FOLLOW owner=' + a.owner + ' pos=' + a.pos_ms }); } catch (e) {}
+  }
+
+  function enterOwner() {
+    role = 'owner';
+    hideBar();
+    if (typeof audio.unvirtual === 'function') audio.unvirtual();
+    try { invoke('js_note', { msg: 'SYNC OWNER epoch=' + epoch + ' pos=' + (anchor ? anchor.pos_ms : -1) }); } catch (e) {}
+  }
+
+  function enterIdle() {
+    role = 'idle';
+    hideBar();
+    shown = '';
+    if (typeof audio.unvirtual === 'function') audio.unvirtual();
+  }
+
+  /* ---------- 锚点应用（SSE 推送 / 拉取共用） ---------- */
+  function applyAnchor(a) {
+    if (!a || !a.seq) return;
+    if (anchor && a.epoch === anchor.epoch && a.seq <= anchor.seq) return;
+    anchor = a;
+    epoch = a.epoch || 0;
+    if (a.owner === 'desktop') {
+      if (role !== 'owner') enterOwner();
+      return;
+    }
+    if (a.owner) {
+      if (role === 'owner') startRevoke(a);
+      else if (role !== 'follow') enterFollow(a);
+      else { peer = labelOf(a.owner); followTrack(a); }
+      return;
+    }
+    if (role === 'follow') enterIdle();
+  }
+
+  async function refreshAnchor() {
+    if (!api.syncAnchor) return;
+    try {
+      const r = await api.syncAnchor();
+      if (r && r.ok !== false && r.anchor) applyAnchor(r.anchor);
+    } catch (e) {}
+  }
+
+  /* ---------- 接管：抢权 → 提前定位起播 → 出声后 ack 校准 ---------- */
+  async function takeOver() {
+    if (busy) return false;
+    const song = state.queue[state.idx];
+    if (!song) { toast('先选一首歌'); return false; }
+    const url = songUrl(song);
+    if (!url) return false;
+    busy = true;
+    claiming = true;
+    try {
+      const want = posMs();
+      const r = await api.syncClaim({
+        expectEpoch: epoch,
+        songId: song.id,
+        qi: state.idx,
+        posMs: Math.round(want),
+        durMs: Math.round(durMs() || 0),
+        mode: state.mode,
+        shuffle: state.mode === 'shuffle',
+        ids: state.queue.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
+      });
+      if (!r || r.ok === false) {
+        toast('这台设备没能接管：' + ((r && r.message) || '稍后再试'), 3000);
+        return false;
+      }
+      if (r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }
+      if (r.startup_ms) startupMs = r.startup_ms;
+      if (r.latency_ms) latencyMs = r.latency_ms;
+      role = 'owner';
+      hideBar();
+      if (revoke) { clearTimeout(revoke.timer); revoke = null; }
+      audio.unvirtual();
+      shown = '';
+      const target = (want + startupMs) / 1000;
+      try { await invoke('player_play_at', { src: url, pos: target }); } catch (e) {}
+      // 后端已经在这个位置出声了：只把 UI 认账，绝不再走 player_play（会从 0 重开）
+      try { audio.markPlaying(url, target); } catch (e) {}
+      try { invoke('player_duck', { on: false }); } catch (e) {}
+      setTimeout(() => { push(true, true); }, 260);
+      toast('已切到这台电脑播放', 2200);
+      return true;
+    } finally {
+      busy = false;
+      claiming = false;
+    }
+  }
+
+  // 跟随态下用户点了别的歌：先把现场抢过来，再按正常流程起播
+  async function playAsOwner(index, queueArr, opts) {
+    const q = queueArr && queueArr.length ? queueArr.slice() : state.queue.slice();
+    const song = q[index];
+    if (!song) return false;
+    if (busy) return true;
+    busy = true;
+    claiming = true;
+    try {
+      const r = await api.syncClaim({
+        expectEpoch: epoch, songId: song.id, qi: index, posMs: 0, durMs: 0,
+        mode: state.mode, shuffle: state.mode === 'shuffle',
+        ids: q.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
+      });
+      if (!r || r.ok === false) {
+        toast('没能接管现场：' + ((r && r.message) || '稍后再试'), 3000);
+        return true;
+      }
+      if (r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }
+      role = 'owner';
+      hideBar();
+      if (revoke) { clearTimeout(revoke.timer); revoke = null; }
+      audio.unvirtual();
+      shown = '';
+    } finally {
+      busy = false;
+      claiming = false;
+    }
+    playAt(index, q, opts);
+    return true;
+  }
+
+  /* ---------- 上报：离散动作立刻写，自然播放 5 秒一次 ---------- */
+  async function push(playing, force) {
+    if (role !== 'owner' || !api.syncBeat) return;
+    const now = Date.now();
+    if (!force && now - beatAt < 5000) return;
+    beatAt = now;
+    const pos = Math.round(playing ? heardMs() : posMs());
+    try {
+      const r = await api.syncBeat(epoch, pos, !!playing);
+      if (r && r.ok === false) {
+        const msg = String(r.message || '');
+        if (msg.indexOf('epoch') >= 0 || msg.indexOf('owner') >= 0) {
+          role = 'idle';
+          refreshAnchor();
+        }
+      }
+    } catch (e) {}
+  }
+
+  /* ---------- 被别的设备抢走：静音 3 秒，可一键切回 ---------- */
+  function startRevoke(a) {
+    if (revoke) return;                  // 已经在倒计时
+    try { invoke('player_duck', { on: true }); } catch (e) {}
+    revoke = { timer: 0, until: Date.now() + 3000 };
+    const tick = () => {
+      if (!revoke) return;
+      const left = Math.max(0, Math.ceil((revoke.until - Date.now()) / 1000));
+      showBar('已切到' + labelOf(a.owner) + ' · 切回（' + left + '）', '切回');
+      if (left <= 0) { finishRevoke(); return; }
+      revoke.timer = setTimeout(tick, 250);
+    };
+    tick();
+  }
+  function cancelRevoke(byUser) {
+    if (!revoke) return;
+    clearTimeout(revoke.timer);
+    revoke = null;
+    if (!byUser) return;
+    // 这 3 秒里后端一直在解码（只是被 duck 静音），位置没丢：
+    // 直接抢回来 + 恢复音量，比重新 play_at 再等 360ms 更准也更顺
+    if (audio.src) resumeFromRevoke();
+    else takeOver();
+  }
+  async function resumeFromRevoke() {
+    if (busy) return;
+    const song = state.queue[state.idx];
+    if (!song || !api.syncClaim) return;
+    busy = true;
+    claiming = true;
+    try {
+      const r = await api.syncClaim({
+        expectEpoch: epoch, songId: song.id, qi: state.idx,
+        posMs: Math.round(audio.heardMs()), durMs: Math.round(durMs() || 0),
+        mode: state.mode, shuffle: state.mode === 'shuffle',
+        ids: state.queue.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
+      });
+      if (!r || r.ok === false) {
+        toast('没能切回来：' + ((r && r.message) || '稍后再试'), 2600);
+        refreshAnchor();
+        return;
+      }
+      if (r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }
+      role = 'owner';
+      hideBar();
+      try { invoke('player_duck', { on: false }); } catch (e) {}
+      setTimeout(() => push(true, true), 220);
+    } finally {
+      busy = false;
+      claiming = false;
+    }
+  }
+  function finishRevoke() {
+    if (!revoke) return;
+    clearTimeout(revoke.timer);
+    revoke = null;
+    try { invoke('player_duck', { on: false }); } catch (e) {}
+    try { audio.pause(); } catch (e) {}
+    try { invoke('player_pause'); } catch (e) {}
+    role = 'idle';
+    refreshAnchor();
+  }
+
+  /* ---------- 播放状态回调（由 audio 的 play/pause/seek 触发） ---------- */
+  function onPlayState(playing) {
+    if (revoke) return;
+    if (playing) {
+      if (role === 'owner') push(true, true);
+      else if (role === 'idle') claimQuiet();
+    } else if (role === 'owner') {
+      push(false, true);
+    }
+  }
+
+  // 谁都没持权时，本机起播就顺手把现场拿下（没人可抢，claim 只会成功）
+  async function claimQuiet() {
+    if (busy || claiming || role !== 'idle' || !api.syncClaim) return;
+    const song = state.queue[state.idx];
+    if (!song) return;
+    busy = true;
+    claiming = true;
+    try {
+      const r = await api.syncClaim({
+        expectEpoch: epoch, songId: song.id, qi: state.idx,
+        posMs: Math.round((audio.currentTime || 0) * 1000), durMs: Math.round(durMs() || 0),
+        mode: state.mode, shuffle: state.mode === 'shuffle',
+        ids: state.queue.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
+      });
+      if (!r || r.ok === false) return;
+      if (r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }
+      role = 'owner';
+      hideBar();
+      // 拿下了现场立刻确认一次，否则服务端一直是「claimed 但没出声」
+      setTimeout(() => push(true, true), 200);
+    } finally {
+      busy = false;
+      claiming = false;
+    }
+  }
+
+  function onSeek() { if (role === 'owner') push(false, true); }
+
+  /* ---------- 启动 ---------- */
+  async function init() {
+    if (!api.syncAnchor) return;
+    await clockSync(3);
+    try { await api.syncStreamStart(); } catch (e) {}
+    const T = window.__TAURI__;
+    if (T && T.event) {
+      T.event.listen('sync-anchor', (ev) => {
+        streamAlive = true;
+        lastAnchorAt = Date.now();
+        try { applyAnchor(ev.payload); } catch (e) {}
+      });
+      T.event.listen('sync-stream', (ev) => {
+        const alive = ev && ev.payload && ev.payload.alive;
+        streamAlive = alive !== false;
+        if (alive === false) setTimeout(refreshAnchor, 1500);
+      });
+    }
+    await refreshAnchor();
+    // 重启前是这台在放、但现在其实没出声：把真实状态写回去，
+    // 否则别的设备会一直对着一个「电脑在放」的假现场空转。
+    if (role === 'owner' && anchor && anchor.playing && audio.paused) {
+      setTimeout(() => push(false, true), 800);
+    }
+    setInterval(() => clockSync(2), 600000);                 // 10 分钟续校时钟
+    setInterval(() => { if (!isOwner()) refreshAnchor(); }, 30000);  // SSE 兜底
+    setInterval(() => { if (role === 'owner' && !audio.paused) push(true, false); }, 5000);
+  }
+
+  return {
+    init: init,
+    isOwner: isOwner,
+    isFollowing: isFollowing,
+    active: active,
+    claiming: () => claiming,
+    posMs: posMs,
+    takeOver: takeOver,
+    playAsOwner: playAsOwner,
+    onPlayState: onPlayState,
+    onSeek: onSeek,
+    push: push,
+    refreshAnchor: refreshAnchor,
+    debug: () => ({ role: role, epoch: epoch, offset: offset, startupMs: startupMs,
+      owner: anchor && anchor.owner, seq: anchor && anchor.seq, pos: anchor && anchor.pos_ms,
+      playing: anchor && anchor.playing, revoke: !!revoke, claiming: claiming,
+      streamAlive: streamAlive, anchorAge: lastAnchorAt ? Date.now() - lastAnchorAt : -1 })
+  };
+})();
+window.__FNM_SYNC = SYNC;
+
+/* 跟随态拦截：用户手势要接管，不能被别的设备的现场按着走 */
+function syncInterceptPlayAt(index, queueArr, opts) {
+  if (!SYNC.isFollowing()) return false;
+  SYNC.playAsOwner(index, queueArr, opts);
+  return true;
+}
+function syncInterceptToggle() {
+  if (!SYNC.isFollowing()) return false;
+  SYNC.takeOver();
+  return true;
+}
+
+const coverCache = new Map();// 取封面（带内存缓存）：优先内嵌图，取不到再由 Rust 端找同目录 cover.jpg
 async function coverFor(song) {
   // 直播流没有内嵌封面，去后端读 1.5MB 会白等（而且请求的是无限的长流）
   if (song && song.source === 'radio') return '';
@@ -1206,6 +1657,7 @@ function todayStr() {
 function resetCount() {}
 
 function togglePlay() {
+  if (typeof syncInterceptToggle === 'function' && syncInterceptToggle()) return;
   if (!audio.src) {
     const list = getFiltered();
     if (list.length) playAt(0, list);
@@ -1294,10 +1746,12 @@ function onSeekUp() {
   seeking = false;
   if (state.live || !audio.duration) return;
   audio.currentTime = seekRatio * audio.duration;
+  try { SYNC.onSeek(); } catch (e) {}
 }
 
 $('#progress').addEventListener('mousedown', (e) => {
   if (state.live || !audio.duration) return; // 直播不能拖
+  if (SYNC.isFollowing()) { toast('先点「在这里播放」接管，才能拖进度', 2600); return; }
   seeking = true;
   seekRatio = progressRatioAt(e);
   paintSeekPreview(seekRatio);
@@ -1418,8 +1872,8 @@ audio.addEventListener('loadedmetadata', () => {
   try { invoke('js_note', { msg: 'META dur=' + (audio.duration || 0).toFixed(2) + ' title=' + (song ? song.title : '-') + ' idx=' + state.idx }); } catch (e) {}
 });
 
-audio.addEventListener('play', () => paintIcons());
-audio.addEventListener('pause', () => { paintIcons(); cloudTick(true); try { sessPush(true); } catch (e) {} });
+audio.addEventListener('play', () => { paintIcons(); try { SYNC.onPlayState(true); } catch (e) {} });
+audio.addEventListener('pause', () => { paintIcons(); cloudTick(true); try { SYNC.onPlayState(false); } catch (e) {} try { sessPush(true); } catch (e) {} });
 // 无缝交接刚发生时，后端可能还残留一次"播完"（队列被抽走的瞬间 sink 是空的），
 // 这类假 ended 一接就会触发 nextSong，把队列索引往前推、甚至倒回上一首。
 let lastHandoffAt = 0;
@@ -1554,6 +2008,8 @@ audio.addEventListener('handoff', onHandoff);
 let errRetry = { src: '', n: 0 };
 audio.addEventListener('error', () => {
   if (!audio.src) return;
+  // 跟随态本来就不该出声，报错也不要重试——重试会把本机声音放出来
+  if (typeof SYNC !== 'undefined' && (SYNC.isFollowing() || SYNC.claiming())) return;
   const src = audio.src;
   if (errRetry.src !== src) errRetry = { src: src, n: 0 };
   if (errRetry.n < 2) {
@@ -2155,6 +2611,8 @@ async function init() {
     }
     try { await sessRestore(); } catch (e) { /* ignore */ }
     window.__sessPending = false;
+    // 现场同步：等现场恢复完再起 SSE，免得刚连上就被自己刚才那次恢复推翻
+    try { await SYNC.init(); } catch (e) { /* ignore */ }
   })();
 }
 

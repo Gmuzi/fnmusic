@@ -251,6 +251,21 @@ pub fn player_play(st: State<'_, Mutex<player::Player>>, src: String) {
 }
 
 #[tauri::command]
+pub fn player_play_at(st: State<'_, Mutex<player::Player>>, src: String, pos: f64) {
+    if let Ok(p) = st.lock() {
+        p.send(player::Cmd::PlayAt(src, pos));
+    }
+}
+
+/// 淡出但保持解码（接管撤销的 3 秒）
+#[tauri::command]
+pub fn player_duck(st: State<'_, Mutex<player::Player>>, on: bool) {
+    if let Ok(p) = st.lock() {
+        p.send(player::Cmd::Duck(on));
+    }
+}
+
+#[tauri::command]
 pub fn player_pause(st: State<'_, Mutex<player::Player>>) {
     if let Ok(p) = st.lock() {
         p.send(player::Cmd::Pause);
@@ -1861,8 +1876,10 @@ fn cloud_push(c: &cfg::Cloud, cli: &reqwest::blocking::Client) -> Result<(usize,
         pl_ops += 1;
     }
 
-    // 3) 听歌次数：整表推一遍，服务端 MAX 幂等。
-    //    不覆盖写：本地 acct 只是服务端的旧快照，覆盖反而会把服务端更完整的值降回去。
+    // 3) 听歌次数：只推「本机自己听的增量」，服务端 MAX 幂等。
+    //    以前推的是 MAX(服务端回灌的 acct 快照, 本机新增)，等于把别的设备听的次数
+    //    署到 desktop 名下；两台各听 1 次，展示出来会变成 2 次都算桌面端。
+    //    现在 play_counts 里 device_id='acct' 的行只当本地快照用，不再上传。
     //    顺带带上歌名/歌手：曲目将来被移出曲库，服务端统计页还能显示名字而不是一串哈希。
     let rows = db::counts_dump(50000).unwrap_or_default();
     let names: std::collections::HashMap<String, (String, String)> = db::load_all()

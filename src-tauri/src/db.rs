@@ -1279,25 +1279,24 @@ pub fn features_import(v: &Value) -> usize {
 
 /* ---------------- 切换账号用：播放次数 / 播放历史的整体导出、清空、灌入 ---------------- */
 
-/// 导出播放次数（按「歌曲 + 日期」聚合，跨设备求和），只取最近多少天的行
+/// 导出播放次数（按「歌曲 + 日期」聚合），只取最近多少天的行
 /// 导出用于上云：(song_id, day, cnt)。
-/// cnt 口径 = MAX(服务端回灌的那份 `acct`, 本机自己听的 `pc/dev-*` 之和)，
-/// 也就是「这台机器上这首歌这一天一共听了多少次」。
-/// 之前直接 SUM 全部设备行，会把回灌的历史再算一遍传回服务端，导致服务端数字滚大。
+/// cnt 口径 = **只算本机自己听的增量**（`pc/dev-*`），不含服务端回灌的 `acct` 那份。
+/// 之前用 MAX(acct, 本机) 上传，等于把别的设备听的次数署到自己名下：
+/// 两台各听 1 次，A 上传时带上 B 的 1 次，服务端 MAX 之后看起来就像 A 听了 2 次。
+/// 服务端自己按 (song, day, device) 落账，客户端只报增量，合并交给服务端。
 pub fn counts_dump(limit_rows: usize) -> Result<Vec<(String, String, i64)>, String> {
     with(|c| {
         let mut stmt = c.prepare(
-            "SELECT song_id, day,
-                    MAX(CASE WHEN device_id='acct' THEN cnt ELSE 0 END) AS hist,
-                    SUM(CASE WHEN device_id<>'acct' THEN cnt ELSE 0 END) AS live
-             FROM play_counts GROUP BY song_id, day
+            "SELECT song_id, day, SUM(cnt) AS live
+             FROM play_counts WHERE device_id<>'acct'
+             GROUP BY song_id, day
              ORDER BY day DESC LIMIT ?1",
         )?;
         let rows = stmt
             .query_map(params![limit_rows as i64], |r| {
-                let hist: i64 = r.get(2)?;
-                let live: i64 = r.get(3)?;
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, hist.max(live)))
+                let live: i64 = r.get(2)?;
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, live))
             })?
             .filter_map(|x| x.ok())
             .filter(|(_, _, n)| *n > 0)

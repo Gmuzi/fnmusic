@@ -473,6 +473,10 @@ pub struct Status {
     pub playing: bool,
     pub paused: bool,
     pub position: f64,
+    /// 真正被声卡消费到的位置（Sink 已取走的样本数 / 采样率）。
+    /// position 是墙钟推算（含 0.4 秒预灌和输出缓冲），heard 才是耳朵听到的位置，
+    /// 多端同步上报必须用它，否则每台机器各自差几十到几百毫秒。
+    pub heard: f64,
     pub duration: f64,
     pub ended: bool,
     pub muted: bool,
@@ -497,6 +501,10 @@ pub enum Cmd {
     Preload(Option<String>),
     /// 从指定位置开始但保持暂停（用于启动时恢复上次听到的地方，不发声）
     PlayPaused(String, f64),
+    /// 从指定位置直接起播（接管别的设备的现场：已经算好了「该听到的位置」）
+    PlayAt(String, f64),
+    /// 淡出/恢复音量但保持解码不停（接管撤销的 3 秒里要用：听不见但随时能接回来）
+    Duck(bool),
 }
 
 pub struct Player {
@@ -1000,6 +1008,55 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                     }
                 }
             }
+            Ok(Cmd::PlayAt(src, at)) => {
+                // 接管别人的现场：位置由界面按锚点算好（已含起播耗时补偿），这里只负责落点起播。
+                eng.want_pause = false;
+                eng.preload = None;
+                eng.prepared = None;
+                eng.fade_t0 = None;
+                if let Some(old) = eng.fading.take() {
+                    old.stop();
+                }
+                let mut snap = Status::default();
+                if let Ok(s) = status.lock() {
+                    snap = s.clone();
+                }
+                volume = if snap.volume > 0.0 { snap.volume } else { 0.7 };
+                muted = snap.muted;
+                if let Ok(mut s) = status.lock() {
+                    s.loading = true;
+                    s.error.clear();
+                    s.ended = false;
+                }
+                plog(&format!("PLAYAT pos={:.2} src={}", at, &src.chars().take(120).collect::<String>()));
+                let res = eng.start(&src, if muted { 0.0 } else { volume }, at.max(0.0));
+                crate::tail::analyze_async(src.clone());
+                if let Ok(mut s) = status.lock() {
+                    s.loading = false;
+                    match res {
+                        Ok(dur) => {
+                            s.src = src.clone();
+                            s.duration = dur;
+                            s.playing = true;
+                            s.paused = false;
+                            s.position = at.max(0.0);
+                            s.volume = volume;
+                            s.muted = muted;
+                            s.error.clear();
+                        }
+                        Err(e) => {
+                            s.playing = false;
+                            s.error = e;
+                        }
+                    }
+                }
+            }
+            Ok(Cmd::Duck(on)) => {
+                // 只改输出音量，不动解码：接管撤销的 3 秒里声音没了但随时能接回来
+                if let Some(s) = eng.sink.as_ref() {
+                    s.set_volume(if on || muted { 0.0 } else { volume });
+                }
+            }
             Ok(Cmd::Pause) => {
                 let pos = eng.position();
                 eng.want_pause = true;
@@ -1214,6 +1271,18 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
             }
             if s.playing {
                 s.position = pos;
+            }
+            // 耳朵听到的位置：Sink 真正取走的样本数 + 起播落点。
+            // 注意 get_pos() 是从建 Sink 那一刻算起的，中途 seek 过就必须加上 base，
+            // 否则接管别人的现场（从第 70 秒起播）会一直报成 1、2 秒。
+            if let Some(sk) = eng.sink.as_ref() {
+                let h = eng.base + sk.get_pos().as_secs_f64();
+                s.heard = if eng.duration > 0.0 { h.min(eng.duration) } else { h };
+            }
+            if s.paused || !s.playing {
+                if eng.started.is_none() {
+                    s.heard = eng.paused_pos;
+                }
             }
             s.volume = volume;
             s.muted = muted;

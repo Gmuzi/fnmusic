@@ -48,6 +48,17 @@
     cloudPrefsPut: (prefs, at) => invoke('cloud_prefs_put', { prefs, at }),
     cloudSessionGet: () => invoke('cloud_session_get'),
     cloudSessionPut: (session, clientTs, device) => invoke('cloud_session_put', { session, clientTs, device }),
+    /* ---- 播放现场同步（锚点模型） ---- */
+    syncNow: () => invoke('sync_now'),
+    syncAnchor: () => invoke('sync_anchor'),
+    syncClaim: (a) => invoke('sync_claim', a),
+    syncAck: (epoch, posMs, playing) => invoke('sync_ack', { epoch, posMs, playing: !!playing }),
+    syncBeat: (epoch, posMs, playing) => invoke('sync_beat', { epoch, posMs, playing: !!playing }),
+    syncRelease: (epoch) => invoke('sync_release', { epoch }),
+    syncStreamStart: () => invoke('sync_stream_start'),
+    syncStreamStop: () => invoke('sync_stream_stop'),
+    playerPlayAt: (src, pos) => invoke('player_play_at', { src, pos }),
+    playerDuck: (on) => invoke('player_duck', { on: !!on }),
     dlyricSet: (patch) => invoke('dlyric_set', { patch }),
     pickFolder: () => invoke('local_pick'),
     scanFolder: (dir) => invoke('local_scan', { dir }),
@@ -119,16 +130,24 @@
       waitSrc: '',
       waitT0: 0,
       lastSrc: '',
-      lastError: ''
+      lastError: '',
+      heard: 0
     };
 
+    // 跟随态用的虚拟时钟：别的设备在放时本机不出声，但进度条/歌词要跟着走。
+    // 一旦挂上 virtFn，currentTime / paused / duration 全部改由它回答，
+    // 后端状态回报（player_state）暂时不参与，避免两边抢着写同一个数字。
+    let virtFn = null;
+    let virtDur = 0;
+    let virtTimer = 0;
+
     const target = {
-      get currentTime() { return st.position; },
-      get duration() { return st.duration; },
-      get paused() { return st.paused; },
+      get currentTime() { return virtFn ? virtFn() : st.position; },
+      get duration() { return virtFn ? virtDur : st.duration; },
+      get paused() { return virtFn ? false : st.paused; },
       get volume() { return st.volume; },
       get muted() { return st.muted; },
-      get src() { return st.src; },
+      get src() { return st.src || st.lastSrc; },
       get lastSrc() { return st.lastSrc; }
     };
 
@@ -171,10 +190,10 @@
         st.lastError = '';
         emit('loadstart');
       },
-      get paused() { return st.paused; },
+      get paused() { return virtFn ? false : st.paused; },
       get ended() { return st.ended; },
-      get duration() { return st.duration; },
-      get currentTime() { return st.position; },
+      get duration() { return virtFn ? virtDur : st.duration; },
+      get currentTime() { return virtFn ? virtFn() : st.position; },
       set currentTime(v) {
         const p = Math.max(0, Number(v) || 0);
         st.position = p;
@@ -239,12 +258,56 @@
         st.ready = false;
         st.fresh = false; // 后端已按这个位置准备好，点播放走 resume
       },
+      // 接管现场：后端已经按 pos 起了声，UI 这边直接认账（不能再触发 player_play）
+      markPlaying(url, pos) {
+        st.src = (url == null) ? '' : String(url);
+        st.paused = false;
+        st.ended = false;
+        st.position = Number(pos) || 0;
+        st.heard = Number(pos) || 0;
+        st.ready = true;
+        st.fresh = false;
+        emit('timeupdate');
+      },
       removeAttribute() {},
-      canPlayType() { return 'probably'; }
+      canPlayType() { return 'probably'; },
+      /* 跟随态：换成「按锚点自己走」的虚拟时钟，不发声也不拉流 */
+      virtual(fn, dur) {
+        virtFn = fn;
+        virtDur = Math.max(0, Number(dur) || 0);
+        if (!virtTimer) {
+          virtTimer = setInterval(() => {
+            if (!virtFn) return;
+            emit('timeupdate');
+          }, 250);
+        }
+        emit('loadedmetadata');
+        emit('timeupdate');
+        emit('play');
+      },
+      unvirtual() {
+        virtFn = null;
+        virtDur = 0;
+        if (virtTimer) { clearInterval(virtTimer); virtTimer = 0; }
+      },
+      isVirtual() { return !!virtFn; },
+      /* 真正听到的位置（毫秒）：优先用后端报的 Sink 已消费位置，没有就退回墙钟位置 */
+      heardMs() {
+        const h = Number(st.heard) || 0;
+        const p = h > 0.05 ? h : (st.position || 0);
+        return Math.max(0, Math.round(p * 1000));
+      }
     };
 
     function applyState(s) {
       if (!s || typeof s !== 'object') return;
+      // 跟随态由虚拟时钟说了算，后端状态只用来更新音量/静音，别抢位置
+      if (virtFn) {
+        if (typeof s.volume === 'number') st.volume = s.volume;
+        if (typeof s.muted === 'boolean') st.muted = s.muted;
+        return;
+      }
+      if (typeof s.heard === 'number') st.heard = s.heard;
       // 刚点了新歌：后端这会儿还在放上一首，它报回来的位置、时长全是上一首的。
       // 以前这些数字会直接盖到界面上，进度条先从 0 跳到旧歌的 3 分多钟再跳回来。
       // 现在等后端真正切到这首歌（src 对上了）才开始采信它的状态。

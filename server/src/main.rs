@@ -563,10 +563,16 @@ async fn session_stream(
 ) -> Result<Response, ApiErr> {
     let uid = uid_of(&app, &h)?;
     let rx = app.tx.subscribe();
+    // 连上先补一帧当前锚点：否则要等下一次广播（最长 5 秒以上）才知道谁在放
+    let first = app.st.anchor_get(uid);
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await; // 吃掉 interval 的「立刻触发」，避免刚连上就 ping 一下
-    let s = futures_util::stream::unfold((rx, uid, tick), |(mut rx, uid, mut tick)| async move {
+    let s = futures_util::stream::unfold((rx, uid, tick, Some(first)), |(mut rx, uid, mut tick, first)| async move {
+        if let Some(f) = first {
+            let ev = Event::default().event("anchor").data(f.to_string());
+            return Some((Ok::<Event, Infallible>(ev), (rx, uid, tick, None)));
+        }
         loop {
             tokio::select! {
                 r = rx.recv() => match r {
@@ -575,7 +581,7 @@ async fn session_stream(
                             if v.get("uid").and_then(|x| x.as_i64()) == Some(uid) {
                                 let data = v.get("anchor").cloned().unwrap_or_else(|| json!({})).to_string();
                                 let ev = Event::default().event("anchor").data(data);
-                                return Some((Ok::<Event, Infallible>(ev), (rx, uid, tick)));
+                                return Some((Ok::<Event, Infallible>(ev), (rx, uid, tick, None)));
                             }
                         }
                     }
@@ -583,7 +589,7 @@ async fn session_stream(
                     Err(_) => return None,
                 },
                 _ = tick.tick() => {
-                    return Some((Ok::<Event, Infallible>(Event::default().comment("ping")), (rx, uid, tick)));
+                    return Some((Ok::<Event, Infallible>(Event::default().comment("ping")), (rx, uid, tick, None)));
                 }
             }
         }

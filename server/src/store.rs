@@ -118,6 +118,27 @@ CREATE TABLE IF NOT EXISTS session (
   device    TEXT NOT NULL DEFAULT '',
   at        INTEGER NOT NULL DEFAULT 0
 );
+
+-- 一次「收听」只记一次：play_id 在切歌/从头重播时换新，接管时沿用。
+-- 有这张表，多端接来接管去也不会把同一首歌两次计入。
+CREATE TABLE IF NOT EXISTS play_marks (
+  user_id INTEGER NOT NULL,
+  play_id TEXT NOT NULL,
+  song_id TEXT NOT NULL DEFAULT '',
+  at      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, play_id)
+);
+
+-- 服务端自己按「设备+天+歌」数的绝对值。
+-- 客户端上报的是同一个口径的绝对值（MAX 幂等），所以两边只取大，不会相加。
+CREATE TABLE IF NOT EXISTS play_day (
+  user_id   INTEGER NOT NULL,
+  device_id TEXT NOT NULL,
+  day       TEXT NOT NULL,
+  song_id   TEXT NOT NULL,
+  cnt       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, device_id, day, song_id)
+);
 "#;
 
 fn now_ms() -> i64 {
@@ -125,6 +146,61 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 北京时间的日期串（YYYY-MM-DD）。服务端容器多半跑 UTC，直接用 UTC 日期会让
+/// 晚上 8 点后的收听算到"昨天"，所以固定 +8 小时再折算。
+fn day_str_cst(ms: i64) -> String {
+    let days = (ms + 8 * 3600 * 1000).div_euclid(86_400_000);
+    // days -> 公历（Howard Hinnant 的 civil_from_days）
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+/// 一次收听的标识：同一首歌里只有「换曲」或「从头重播」才换新，
+/// 接管（同一首、位置又不是从头）必须沿用，否则接管方会再记一次。
+fn play_id_for(song: &str, now: i64) -> String {
+    format!("{}-{}", song, now)
+}
+
+/// 统计明细的递归合并：对象逐键合并，数字取大，其它类型以新来的为准。
+/// 秒数、次数这类累计值都是单调增的，取大即幂等；重复上报不会把数刷大，也不会被旧值顶回去。
+fn merge_max(dst: &mut Value, src: &Value) {
+    match (&mut *dst, src) {
+        (Value::Object(d), Value::Object(s)) => {
+            for (k, v) in s {
+                match d.get_mut(k) {
+                    Some(slot) => merge_max(slot, v),
+                    None => {
+                        d.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (Value::Number(dn), Value::Number(sn)) => {
+            let d = dn.as_f64().unwrap_or(0.0);
+            let s = sn.as_f64().unwrap_or(0.0);
+            if s > d {
+                let sn = sn.clone();
+                *dst = Value::Number(sn);
+            }
+        }
+        _ => {
+            if !src.is_null() {
+                let s = src.clone();
+                *dst = s;
+            }
+        }
+    }
 }
 
 fn hex(b: &[u8]) -> String {
@@ -703,19 +779,23 @@ impl Store {
         .unwrap_or_else(|_| ("{}".to_string(), 0))
     }
 
-    /// 写入统计明细。合并策略在客户端做（同键取大），服务端只负责存最新一份，
-    /// 免得两端各存一份再算差集。返回写入后的 JSON。
+    /// 写入统计明细。以前是整份覆盖（last-write-wins），多端一接管就把另一端
+    /// 刚记的秒数顶掉；现在服务端按「同键取大」合并一次再存，天然幂等、不会倒退。
     pub fn stats_blob_set(&self, uid: i64, text: &str, at: i64) -> (String, i64) {
         let at = at.max(now_ms());
-        let text = text.to_string();
-        {
-            let c = self.db.lock().unwrap();
-            let _ = c.execute(
-                "INSERT INTO stats_blob(user_id,json,at) VALUES(?,?,?)
-                 ON CONFLICT(user_id) DO UPDATE SET json=excluded.json, at=excluded.at",
-                params![uid, text.clone(), at],
-            );
-        }
+        let c = self.db.lock().unwrap();
+        let old: String = c
+            .query_row("SELECT json FROM stats_blob WHERE user_id=?", params![uid], |r| r.get(0))
+            .unwrap_or_else(|_| "{}".to_string());
+        let mut merged: Value = serde_json::from_str(&old).unwrap_or_else(|_| json!({}));
+        let incoming: Value = serde_json::from_str(text).unwrap_or_else(|_| json!({}));
+        merge_max(&mut merged, &incoming);
+        let text = merged.to_string();
+        let _ = c.execute(
+            "INSERT INTO stats_blob(user_id,json,at) VALUES(?,?,?)
+             ON CONFLICT(user_id) DO UPDATE SET json=excluded.json, at=excluded.at",
+            params![uid, text.clone(), at],
+        );
         (text, at)
     }
 
@@ -766,7 +846,8 @@ impl Store {
         json!({
             "seq": 0, "epoch": 0, "owner": "", "song_id": "", "qi": 0,
             "pos_ms": 0, "server_ms": 0, "playing": false, "rate": 1.0,
-            "dur_ms": 0, "mode": "loop-list", "shuffle": false, "seed": 0
+            "dur_ms": 0, "mode": "loop-list", "shuffle": false, "seed": 0,
+            "play_id": ""
         })
     }
 
@@ -844,6 +925,70 @@ impl Store {
         a.get(k).and_then(|x| x.as_i64()).unwrap_or(0)
     }
 
+    fn s_of<'a>(a: &'a Value, k: &str) -> &'a str {
+        a.get(k).and_then(|x| x.as_str()).unwrap_or("")
+    }
+
+    /// 计次：一次收听只 +1。
+    /// 判定标准与两端客户端一致（听到 20 秒才算一次），但由服务端落账，所以
+    /// 接管几次、几台设备接力，都只会在 play_marks 里留下一条。
+    fn play_count_inner(&self, c: &Connection, uid: i64, dev: &str, a: &Value) {
+        let song = Self::s_of(a, "song_id");
+        let play_id = Self::s_of(a, "play_id");
+        if song.is_empty() || play_id.is_empty() || dev.is_empty() {
+            return;
+        }
+        if Self::num(a, "pos_ms") < 20_000 {
+            return;
+        }
+        match a.get("playing").and_then(|x| x.as_bool()) {
+            Some(true) => {}
+            // legacy 通道不带 playing，位置能推到 20 秒就说明真在放
+            Some(false) => return,
+            None => {}
+        }
+        let now = now_ms();
+        let fresh: i64 = c
+            .execute(
+                "INSERT OR IGNORE INTO play_marks(user_id, play_id, song_id, at) VALUES(?,?,?,?)",
+                params![uid, play_id, song, now],
+            )
+            .unwrap_or(0) as i64;
+        if fresh == 0 {
+            return; // 这次收听已经记过
+        }
+        let day = day_str_cst(now);
+        let (title, artist): (String, String) = c
+            .query_row(
+                "SELECT COALESCE(title,''), COALESCE(artist,'') FROM songs WHERE id=? LIMIT 1",
+                params![song],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((String::new(), String::new()));
+        // 服务端自己按「设备+天+歌」累加一个绝对值，再用 MAX 写进 play_counts：
+        // 客户端上报的也是同口径的绝对值（MAX 幂等），两边不会相加，也不会互相覆盖降低。
+        let _ = c.execute(
+            "INSERT INTO play_day(user_id, device_id, day, song_id, cnt) VALUES(?,?,?,?,1)
+             ON CONFLICT(user_id, device_id, day, song_id) DO UPDATE SET cnt=cnt+1",
+            params![uid, dev, day, song],
+        );
+        let mine: i64 = c
+            .query_row(
+                "SELECT cnt FROM play_day WHERE user_id=? AND device_id=? AND day=? AND song_id=?",
+                params![uid, dev, day, song],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        let _ = c.execute(
+            "INSERT INTO play_counts(song_id, day, device_id, cnt, title, artist) VALUES(?,?,?,?,?,?)
+             ON CONFLICT(song_id, day, device_id) DO UPDATE SET
+               cnt=MAX(cnt, excluded.cnt),
+               title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE title END,
+               artist=CASE WHEN excluded.artist<>'' THEN excluded.artist ELSE artist END",
+            params![song, day, dev, mine, title, artist],
+        );
+    }
+
     /// 两端对循环模式的词表不一样（桌面 loop-list/loop-one，网页 list/single），
     /// 锚点里统一成桌面那套，客户端各自映射。
     fn norm_mode(v: Option<&Value>) -> String {
@@ -885,6 +1030,15 @@ impl Store {
         }
         let ids = req.get("ids");
         let song_id = req.get("song_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let req_pos = Self::num(req, "pos_ms");
+        // 接管同一首歌且不是从头开始 → 沿用原来那次收听的 play_id，不能当成新的一次
+        let cur_song = Self::s_of(&cur, "song_id").to_string();
+        let cur_play = Self::s_of(&cur, "play_id").to_string();
+        let play_id = if !cur_play.is_empty() && cur_song == song_id && req_pos > 5_000 {
+            cur_play
+        } else {
+            play_id_for(&song_id, now)
+        };
         let a = json!({
             "seq": Self::num(&cur, "seq") + 1,
             "epoch": epoch + 1,
@@ -898,7 +1052,8 @@ impl Store {
             "dur_ms": Self::num(req, "dur_ms"),
             "mode": Self::norm_mode(req.get("mode")),
             "shuffle": req.get("shuffle").and_then(|x| x.as_bool()).unwrap_or(false),
-            "seed": Self::num(req, "seed")
+            "seed": Self::num(req, "seed"),
+            "play_id": play_id
         });
         // 老客户端还要靠 ids 恢复队列：claim 顺手把队列落进兼容快照
         if let Some(list) = ids {
@@ -939,6 +1094,7 @@ impl Store {
         cur["server_ms"] = json!(now);
         cur["playing"] = json!(true);
         cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        self.play_count_inner(&c, uid, dev, &cur);
         Ok(Self::anchor_write(&c, uid, &cur))
     }
 
@@ -954,6 +1110,7 @@ impl Store {
         cur["server_ms"] = json!(now);
         cur["playing"] = json!(playing);
         cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        self.play_count_inner(&c, uid, dev, &cur);
         Ok(Self::anchor_write(&c, uid, &cur))
     }
 
@@ -1008,6 +1165,10 @@ impl Store {
         if !owner.is_empty() && owner != dev {
             return; // 新 owner 正在放，旧客户端的话不再作数
         }
+        // 换曲 / 从头重播要换新的 play_id，所以先记住改之前的样子
+        let prev_song = Self::s_of(&cur, "song_id").to_string();
+        let prev_pos = Self::num(&cur, "pos_ms");
+        let old_play = Self::s_of(&cur, "play_id").to_string();
         cur["pos_ms"] = json!(pos_ms.max(0));
         cur["server_ms"] = json!(now);
         if let Some(p) = playing {
@@ -1027,7 +1188,25 @@ impl Store {
                 }
             }
         }
+        // 老客户端不报 play_id，由服务端按「换曲 / 从头重播」自己判一次收听
+        let song_now = Self::s_of(&cur, "song_id").to_string();
+        let pos_now = pos_ms.max(0);
+        // 位置在往前走就说明真在放（老客户端只在播放中才推现场），据此补一个 playing
+        if pos_now >= prev_pos + 500 {
+            cur["playing"] = json!(true);
+        }
+        let song_changed = !song_now.is_empty() && song_now != prev_song;
+        let restarted = pos_now < 3_000 && prev_pos > 10_000;
+        if !song_now.is_empty() && (old_play.is_empty() || song_changed || restarted) {
+            cur["play_id"] = json!(play_id_for(&song_now, now));
+        }
         cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        // 老通道没有 playing 字段：位置能到 20 秒就是真听过，交给 play_marks 去重
+        let mut for_count = cur.clone();
+        if let Some(o) = for_count.as_object_mut() {
+            o.remove("playing");
+        }
+        self.play_count_inner(&c, uid, dev, &for_count);
         Self::anchor_write(&c, uid, &cur);
     }
 

@@ -7,6 +7,15 @@
 <meta name="description" content="飞牛音乐 · 自建 NAS 音乐库的网页播放器，支持无损串流、歌词、听歌统计。">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
+<!-- iOS 只在启动那一瞬读状态栏样式，主脚本还没跑，这里先按上次的主题定好，避免深色主题开机闪一帧浅色状态栏 -->
+<script>
+try {
+  if (localStorage.getItem('fnm_theme') === 'dark') {
+    document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').setAttribute('content', 'black-translucent');
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', '#1b1712');
+  }
+} catch (e) {}
+</script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -2126,6 +2135,13 @@
       ? { '--bg': '#1b1712', '--bg-2': '#241e18', '--card': '#2b241d', '--card-2': '#332a21', '--ink': '#f2e9db', '--ink-2': '#c6b6a2', '--ink-3': '#93826c', '--line': '#3a3128', '--line-2': '#332b22', '--bar': 'rgba(28,23,18,.94)', '--danger': '#e8705f' }
       : { '--bg': '#f4efe4', '--bg-2': '#faf6ee', '--card': '#fffdf7', '--card-2': '#f7f0e3', '--ink': '#332b23', '--ink-2': '#6f6152', '--ink-3': '#7a6650', '--line': '#e7dccb', '--line-2': '#efe6d6', '--bar': 'rgba(250,246,238,.94)', '--danger': '#c0392b' };
     Object.keys(css).forEach((k) => document.documentElement.style.setProperty(k, css[k]));
+    // 主屏 PWA 的状态栏：深色主题下让它透出页面底色（白字可读、和顶部融成一体），
+    // 浅色主题保持 default（黑字压在浅底上，不然白字啥也看不见）。
+    // iOS 只在启动那一刻读这两个 meta，切主题要等下次从主屏图标打开才看得到。
+    const sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (sb) sb.setAttribute('content', t === 'dark' ? 'black-translucent' : 'default');
+    const tc = document.querySelector('meta[name="theme-color"]');
+    if (tc) tc.setAttribute('content', t === 'dark' ? '#1b1712' : '#f4efe4');
   }
   const toggleTheme = () => {
     const cur = localStorage.getItem(LS_THEME) || 'light';

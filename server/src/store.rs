@@ -601,6 +601,26 @@ impl Store {
         c.execute("DELETE FROM progress WHERE user_id=?", params![uid]).unwrap_or(0)
     }
 
+    /// 把听歌数据整个清成白纸：播放次数（所有设备）、听歌时长明细、最近播放。
+    /// play_counts 同键取 MAX，客户端上报 0 是降不下来的，只能服务端真删。
+    /// 清之前先整库备份一份（VACUUM INTO），误点了还能从 .bak 捞回来。
+    /// 返回 (备份路径, 删掉的次数行数, 删掉的进度行数)。
+    pub fn stats_wipe(&self, uid: i64) -> (String, usize, usize) {
+        let bak = format!("{}.bak-before-wipe-{}", self.path, now_ms());
+        let c = self.db.lock().unwrap();
+        if std::path::Path::new(&bak).exists() {
+            let _ = std::fs::remove_file(&bak);
+        }
+        match c.execute("VACUUM INTO ?1", [&bak]) {
+            Ok(_) => eprintln!("[stats] 已备份到 {}", bak),
+            Err(e) => eprintln!("[stats] 备份失败（继续执行）: {}", e),
+        }
+        let counts = c.execute("DELETE FROM play_counts", []).unwrap_or(0);
+        let progress = c.execute("DELETE FROM progress WHERE user_id=?1", params![uid]).unwrap_or(0);
+        let _ = c.execute("DELETE FROM stats_blob WHERE user_id=?1", params![uid]);
+        (bak, counts, progress)
+    }
+
     /* ---------------- 界面偏好 ---------------- */
 
     /// 读该用户的界面偏好：返回 (JSON 文本, 更新时间)

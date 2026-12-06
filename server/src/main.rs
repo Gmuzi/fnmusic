@@ -322,6 +322,22 @@ async fn counts_reset(
     Ok(Json(json!({"ok": true, "deleted": n, "backup": bak})))
 }
 
+/// 听歌数据清零：次数（全部设备）+ 时长明细 + 最近播放。
+/// 客户端只能往上加（MAX 合并），所以清零必须服务端做；清完各端启动拉到的就是空的。
+async fn stats_reset(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let (bak, counts, progress) = app.st.stats_wipe(uid);
+    Ok(Json(json!({
+        "ok": true,
+        "deleted_counts": counts,
+        "deleted_progress": progress,
+        "backup": bak
+    })))
+}
+
 /* ---------------- 听歌统计的时长明细（秒数） ----------------
    与 play_counts（次数）分开存：次数按天×设备累加，时长是整体一份 JSON。
    客户端启动时 GET 拉一份、与本机同键取大合并，播放中定期 PUT 回去。 */
@@ -1512,6 +1528,7 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         .route("/api/favs", get(favs_list))
         .route("/api/counts", post(counts_put))
         .route("/api/counts/reset", post(counts_reset))
+        .route("/api/stats/reset", post(stats_reset))
         .route("/api/stats", get(stats))
         .route("/api/stats/daily", get(stats_daily))
         .route("/api/stats/summary", get(stats_summary))

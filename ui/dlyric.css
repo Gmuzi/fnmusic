@@ -1,0 +1,171 @@
+/* 桌面歌词窗口：透明底，只有一层半透明玻璃 */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+body {
+  display: flex;
+  align-items: stretch;
+  padding: 0;
+}
+
+.dl-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 22px 12px;
+  border-radius: 16px;
+  background: rgba(10, 12, 16, var(--dl-bg, 0.34));
+  backdrop-filter: blur(14px) saturate(1.2);
+  /* 不要外投影：窗口和卡片一样大，投影没地方扩散，只会被窗口边界裁成
+     一块铺满矩形、带着直角的灰底，圆角外面那层"淡淡直角"就是它 */
+  box-shadow: none;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  cursor: default;
+  will-change: transform;
+}
+
+/* 拖动中：暂时关掉毛玻璃和投影。模糊要实时重算整块背景，是拖动掉帧的主因 */
+.dl-wrap.dragging,
+.dl-wrap.dragging * {
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+.dl-wrap.dragging { cursor: grabbing; }
+
+/* 当前行：逐字扫光（双层文字 + clip-path 推进） */
+.dl-line {
+  position: relative;
+  font-size: var(--dl-size, 34px);
+  font-weight: 700;
+  line-height: 1.28;
+  height: 1.28em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--dl-color, #ffffff);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65), 0 0 2px rgba(0, 0, 0, 0.5);
+  opacity: var(--dl-alpha, 1);
+}
+
+/* 两层文字完全重合：暗层是未唱到的部分，亮层是被光扫过的部分 */
+.dl-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  will-change: clip-path;
+}
+.dl-layer .ch { color: inherit; }
+/* 未唱到的字：同色压暗，唱过的字才有质感对比 */
+.dl-base { color: var(--dl-color, #ffffff); opacity: 0.28; }
+/* 已唱到：只用文字本身染色（高亮色），不再铺任何底色/渐变蒙版。
+   之前用 background-clip:text + 大半径 drop-shadow，WebView2 里会渲成
+   一块半透明绿色圆角蒙版罩在扫过的字上，很脏。 */
+.dl-lit {
+  color: var(--dl-hi, #ffffff);
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  text-shadow: none;
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--dl-hi, #ffffff) 30%, transparent));
+  -webkit-mask-image: linear-gradient(to right, #000 0px, #000 0px, transparent 0px);
+  mask-image: linear-gradient(to right, #000 0px, #000 0px, transparent 0px);
+  will-change: mask-image;
+}
+/* 关闭逐字效果时整行高亮 */
+.dl-line.solid .dl-lit { -webkit-mask-image: none; mask-image: none; }
+.dl-line.solid .dl-base { opacity: 0; }
+.dl-empty { font-weight: 500; opacity: 0.7; position: relative; }
+
+.dl-next {
+  font-size: calc(var(--dl-size, 34px) * 0.46);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(255, 255, 255, 0.5);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  min-height: 1.3em;
+}
+
+.dl-meta {
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.45);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 0;
+}
+.dl-meta:empty { display: none; }
+
+/* 顶部拖拽条：整窗只有这一条可以拖，避免点到歌词就动不了 */
+.dl-grip {
+  height: 12px;
+  margin: -6px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: 2px;
+  font-size: 9px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.5);
+  cursor: move;
+  opacity: 0.35;
+  transition: opacity 0.16s;
+  user-select: none;
+}
+.dl-wrap:hover .dl-grip { opacity: 0.85; }
+.dl-wrap.locked .dl-grip { display: none; }
+
+/* 工具栏：默认淡显但不隐形，鼠标移上去变亮 */
+.dl-tools {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0.45;
+  transition: opacity 0.16s;
+}
+.dl-wrap:hover .dl-tools { opacity: 1; }
+/* 锁定后整窗鼠标穿透，只留右上角这枚解锁按钮可点（Rust 侧热区放行） */
+.dl-wrap.locked .dl-tools { opacity: 1; }
+.dl-wrap.locked .dl-tools .dl-btn:not(#dlLock) { display: none; }
+.dl-wrap.locked #dlLock {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.3);
+  opacity: 0.9;
+}
+.dl-wrap.locked #dlLock:hover { opacity: 1; }
+.dl-wrap.locked { cursor: default; }
+
+.dl-btn {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.78);
+  cursor: pointer;
+}
+.dl-btn:hover { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.dl-btn svg { width: 14px; height: 14px; }
+.dl-btn.off { opacity: 0.45; }

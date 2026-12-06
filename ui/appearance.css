@@ -1,0 +1,1645 @@
+/* ============ 图标与视觉统一 ============
+   把界面里原先的文字符号（♪ ≡ ♥ ◷ ◎ ◈ ⌕ ◭ ☁ ▤ ⚙ ‹ › ⟳ ×）全部换成同尺寸的线性 SVG，
+   统一 24×24 视框、1.8 描边、圆头圆角，尺寸按层级规范：
+   侧栏 16 / 标题栏 18 / 播放条 22 / 小按钮 19 / 窗口按钮 13
+   ============================================ */
+
+/* 侧栏图标 */
+.si-ico {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+.si-ico svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+/* 品牌标志 */
+.brand-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+.brand-logo svg { width: 20px; height: 20px; display: block; }
+
+/* 标题栏按钮 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+}
+.icon-btn svg { width: 18px; height: 18px; display: block; }
+.icon-btn.ghost svg { width: 17px; height: 17px; }
+
+/* 窗口三键 */
+.winbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  font-size: 0;
+}
+.winbtn svg { width: 13px; height: 13px; display: block; }
+.winbtn.close svg { width: 12px; height: 12px; }
+
+/* 搜索框 */
+.search-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+.search-ico svg { width: 15px; height: 15px; display: block; }
+.search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+.search-clear svg { width: 12px; height: 12px; display: block; }
+
+/* 播放条控制键：整体放大一号，视觉重心更稳 */
+.ctrl { width: 34px; height: 34px; border-radius: 50%; }
+.ctrl svg { width: 22px; height: 22px; }
+.ctrl.play { width: 44px; height: 44px; }
+.ctrl.play svg { width: 19px; height: 19px; }
+.ctrl.small { width: 30px; height: 30px; }
+.ctrl.small svg { width: 19px; height: 19px; }
+.ctrl:hover { background: var(--hover); }
+.ctrl.play:hover { background: var(--accent-d); }
+.heart-btn { width: 30px; height: 30px; align-items: center; justify-content: center; border-radius: 50%; }
+.heart-btn svg { width: 18px; height: 18px; }
+
+/* 迷你按钮里的图标对齐 */
+.mini-btn { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ---------------- 定位正在播放 ---------------- */
+/* 尺寸跟「选择文件夹 / 播放全部 / 重新扫描」对齐：同高同圆角同内边距 */
+.locate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.locate-btn:hover { border-color: var(--accent); color: var(--accent-d); }
+.locate-btn:hover { border-color: var(--accent); color: var(--accent-d); }
+.locate-btn svg { width: 15px; height: 15px; display: block; }
+
+.song-row.playing {
+  background: rgba(var(--accent-rgb), 0.1);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.song-row.playing .s-title { color: var(--accent-d); font-weight: 600; }
+.song-row.playing .s-idx { color: var(--accent-d); }
+@keyframes rowFlash {
+  0% { background: rgba(var(--accent-rgb), 0.45); }
+  100% { background: rgba(var(--accent-rgb), 0.1); }
+}
+.song-row.flash { animation: rowFlash 0.9s ease-out 2; }
+
+/* 列表头部吸附：滚到几百首之后，定位/播放全部/重新扫描仍在手边 */
+#view-list .list-head {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  padding: 6px 0 10px;
+  margin: -6px 0 0;
+  background: var(--bg);
+  border-bottom: 1px solid transparent;
+  transition: border-color .18s, box-shadow .18s;
+}
+#view-list .list-head.stuck {
+  border-bottom-color: var(--line);
+  box-shadow: 0 6px 14px -10px rgba(0, 0, 0, .35);
+}
+/* 定位时别被吸附头挡住 */
+.song-row { scroll-margin-top: 96px; }
+#view-list .list-meta {
+  position: sticky;
+  top: 48px;
+  z-index: 29;
+  padding: 4px 0 8px;
+  margin: 0;
+  background: var(--bg);
+}
+
+/* 深色玻璃主题：吸顶头不能用不透明底色，否则就是一块死黑方块压在模糊背景上。
+   改成和标题栏同规格的半透明玻璃，滚动时才显形。 */
+body[data-theme="night"] #view-list .list-head {
+  background: rgba(16, 18, 24, .42);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  border-bottom-color: transparent;
+}
+body[data-theme="night"] #view-list .list-head.stuck {
+  background: rgba(16, 18, 24, .62);
+  border-bottom-color: var(--line);
+  box-shadow: 0 8px 22px -14px rgba(0, 0, 0, .6);
+}
+body[data-theme="night"] #view-list .list-meta {
+  background: transparent;
+}
+/* 头部吸附后，统计那行跟着变成玻璃条，避免文字压着歌曲 */
+body[data-theme="night"] #view-list .list-head.stuck + .list-meta {
+  background: rgba(16, 18, 24, .42);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+/* 没滚动时玻璃层完全透明，和背景无缝 */
+body[data-theme="night"] #view-list .list-head:not(.stuck) {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ---------------- 右键菜单 ---------------- */
+.row-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 190px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.2);
+  font-size: 12.5px;
+}
+.row-menu.hidden { display: none; }
+.row-menu .rm-title {
+  padding: 4px 8px 7px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.row-menu button:hover { background: var(--hover); color: var(--text); }
+.row-menu button.danger { color: #e5484d; }
+.row-menu button.danger:hover { background: rgba(229, 72, 77, 0.1); }
+.row-menu .rm-hint { padding: 6px 8px 2px; color: var(--text-3); font-size: 11px; line-height: 1.5; }
+.row-menu svg { width: 15px; height: 15px; flex: 0 0 auto; }
+
+/* 续播提示条要浮在登录遮罩之上 */
+#resumeChip { z-index: 320; }
+/* ================== 统一页头：光晕 + 英文小标签 + 吸顶玻璃 ================== */
+#view-list { position: relative; }
+#view-list::before {
+  content: '';
+  position: absolute;
+  left: -26px; right: -26px; top: -22px; height: 280px;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(760px 270px at 16% -8%, rgba(var(--accent-rgb), .16), transparent 72%);
+}
+#view-list .song-list { position: relative; z-index: 1; }
+
+#view-list .list-head {
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 8px 0 10px;
+  margin: -4px 0 0;
+  background: transparent;
+  border-bottom: 0;
+}
+#view-list .list-head.stuck {
+  background: rgba(255, 255, 255, .97);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+body[data-theme="night"] #view-list .list-head.stuck {
+  background: rgba(16, 18, 24, .96);
+  border-bottom-color: var(--line);
+}
+.lh-kicker {
+  font-size: 10.5px;
+  letter-spacing: 1.7px;
+  font-weight: 700;
+  color: var(--accent-d);
+  opacity: .85;
+  margin: 0 0 7px;
+}
+body[data-theme="night"] .lh-kicker { color: var(--accent); opacity: 1; }
+#view-list .list-head h1 { font-size: 24px; line-height: 1.2; letter-spacing: .2px; }
+#view-list .list-meta {
+  position: static;
+  top: auto;
+  z-index: auto;
+  padding: 7px 0 0;
+  margin: 0;
+  background: transparent !important;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+#view-list .list-actions { gap: 10px; padding-bottom: 2px; }
+#view-list .list-actions .primary-btn,
+#view-list .list-actions .ghost-btn,
+#view-list .list-actions .locate-btn { height: 36px; border-radius: 10px; padding: 0 16px; font-size: 13px; }
+#view-list .list-actions .locate-btn { background: #fff; border: 1px solid var(--line); color: var(--text-2); }
+
+/* ================== 排行榜：分段器 + 前三名卡 + 榜单行 ================== */
+.rk-secrow {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; margin: 20px 0 12px;
+}
+.rk-sectitle { display: flex; align-items: baseline; gap: 9px; font-size: 15px; font-weight: 700; }
+.rk-sectitle i { font-style: normal; font-size: 11.5px; font-weight: 400; color: var(--text-3); }
+.rk-seg {
+  display: flex; gap: 2px; padding: 3px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, .10);
+  border: 1px solid var(--line);
+}
+.rk-seg .rank-tab {
+  padding: 6px 15px; border-radius: 8px; border: 0; background: transparent;
+  font-size: 12.5px; color: var(--text-2);
+}
+.rk-seg .rank-tab:hover { color: var(--text); }
+.rk-seg .rank-tab.on {
+  background: var(--accent); color: #fff; font-weight: 600;
+  box-shadow: 0 4px 12px rgba(var(--accent-rgb), .28);
+}
+
+.rk-podium { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 0 0 18px; }
+.rk-card {
+  position: relative; display: flex; align-items: center; gap: 12px;
+  padding: 14px; border-radius: 14px; overflow: hidden;
+  border: 1px solid var(--line);
+  background: rgba(128, 128, 128, .06);
+  cursor: pointer; transition: background .15s, transform .15s, border-color .15s;
+}
+.rk-card:hover { background: rgba(128, 128, 128, .10); transform: translateY(-1px); }
+.rk-card.top {
+  border-color: rgba(224, 155, 24, .40);
+  background: linear-gradient(135deg, rgba(224, 155, 24, .13), rgba(128, 128, 128, .05) 62%);
+}
+.rk-card.playing { border-color: rgba(var(--accent-rgb), .55); }
+.rk-card .rk-cov { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 12px; font-size: 18px; }
+.rk-card.top .rk-cov { width: 62px; height: 62px; flex: 0 0 62px; border-radius: 14px; font-size: 21px; }
+.rk-info { min-width: 0; flex: 1; }
+.rk-name { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rk-card.top .rk-name { font-size: 15px; }
+.rk-artist { margin-top: 3px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rk-cnt {
+  display: inline-flex; gap: 4px; margin-top: 8px; padding: 3px 9px;
+  border-radius: 20px; background: rgba(var(--accent-rgb), .13);
+  font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums;
+}
+.rk-cnt b { color: var(--accent); font-weight: 700; }
+.rk-medal {
+  position: absolute; top: 10px; right: 11px;
+  width: 21px; height: 21px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 10.5px; font-weight: 800; color: #2a1d00;
+  box-shadow: 0 3px 9px rgba(0, 0, 0, .22);
+}
+.rk-medal.m1 { background: linear-gradient(135deg, #ffd66b, #e09b18); }
+.rk-medal.m2 { background: linear-gradient(135deg, #e4ebf5, #9aa8bd); color: #2b3240; }
+.rk-medal.m3 { background: linear-gradient(135deg, #f0b489, #bd7544); color: #2b1a0c; }
+
+.rk-list { display: flex; flex-direction: column; gap: 2px; }
+.rk-row { position: relative; height: 56px; padding: 0 12px; border-radius: 10px; }
+.rk-row .rk-no {
+  width: 26px; flex: 0 0 26px; text-align: center;
+  font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums;
+}
+.rk-row .rk-cov-s { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 9px; }
+.rk-info2 { min-width: 0; flex: 1; }
+.rk-info2 .rk-name { font-weight: 500; }
+.rk-cnt-s {
+  flex: 0 0 auto; padding: 4px 11px; border-radius: 20px;
+  border: 1px solid var(--line);
+  font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums;
+}
+.rk-bar {
+  position: absolute; left: 12px; right: 12px; bottom: 3px; height: 2px;
+  border-radius: 2px; overflow: hidden; opacity: 0; transition: opacity .18s;
+}
+.rk-row:hover .rk-bar { opacity: 1; }
+.rk-bar i { display: block; height: 100%; background: var(--accent); opacity: .5; border-radius: 2px; }
+.rk-row.playing { background: rgba(var(--accent-rgb), .12); }
+.rk-row.playing .rk-name { color: var(--accent); }
+.rk-row.playing .rk-no { color: var(--accent); font-weight: 700; }
+
+@media (max-width: 980px) {
+  .rk-podium { grid-template-columns: 1fr; }
+}
+
+/* 封面占位在两套主题下都要看得见（原 .s-art 只按深色写死） */
+.rk-card .s-art,
+.rk-row .s-art { background: rgba(128, 128, 128, .10); color: var(--text-3); }
+.rk-card .s-art.has-art,
+.rk-row .s-art.has-art { background: transparent; }
+
+.ep-zero { font-size: 12px; color: var(--text-3); padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; margin: 7px 0 14px; background: rgba(128,128,128,.03); }
+
+
+/* 吸顶时把 .main 顶部那 22px 内边距一起盖住，否则歌曲行会从缝里露出来 */
+#view-list .list-head.stuck::before {
+  content: '';
+  position: absolute;
+  left: -26px; right: -26px; top: -26px; height: 26px;
+  background: rgba(255, 255, 255, .97);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+body[data-theme="night"] #view-list .list-head.stuck::before {
+  background: rgba(16, 18, 24, .96);
+}
+
+
+/* 统计页：时长卡片吸顶，下拉时「今日 / 近 7 天 / 累计」不再滚走 */
+#view-list.is-rank #rankKpis {
+  position: sticky;
+  top: 91px;
+  z-index: 20;
+  padding: 8px 0;
+  margin: 0 0 10px;
+  background: rgba(255, 255, 255, .97);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+body[data-theme="night"] #view-list.is-rank #rankKpis {
+  background: rgba(16, 18, 24, .96);
+}
+
+
+/* 吸顶时整条不吃底色：只让右侧按钮保留自己的底色，标题文字直接浮在内容上 */
+#view-list .list-head.stuck {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+body[data-theme="night"] #view-list .list-head.stuck {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+/* 页头自己不铺底色，改用一块渐隐软遮罩压住滚到底下的行：
+   顶端实、末端化开，看不出"一条 bar"，但标题始终压在干净底上 */
+#view-list .list-head.stuck::before {
+  content: '' !important;
+  display: block !important;
+  position: absolute;
+  left: -26px; right: -26px; top: -26px; height: calc(100% + 26px);
+  background: linear-gradient(to bottom, #f7f8fa 0, #f7f8fa 84%, rgba(247, 248, 250, 0) 100%);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  z-index: -1;
+  pointer-events: none;
+}
+body[data-theme="night"] #view-list .list-head.stuck::before {
+  background: linear-gradient(to bottom, #14151a 0, #14151a 84%, rgba(20, 21, 26, 0) 100%);
+}
+/* 顶部那条大光晕在吸顶时收掉，否则会像一块半透明色板 */
+#view-list .list-head.stuck::after { opacity: 0 !important; }
+#view-list .list-head.stuck .lh-txt {
+  text-shadow: 0 1px 2px rgba(255, 255, 255, .85), 0 0 14px rgba(255, 255, 255, .7);
+}
+body[data-theme="night"] #view-list .list-head.stuck .lh-txt {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .85), 0 0 14px rgba(0, 0, 0, .7);
+}
+/* 统计页时长条同步改成无底色，只有三张卡自己有卡面 */
+#view-list.is-rank #rankKpis,
+body[data-theme="night"] #view-list.is-rank #rankKpis {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  padding: 8px 0 6px;
+}
+/* 时长条也垫一层渐隐，免得榜单卡片从卡缝里透出来 */
+#view-list.is-rank #rankKpis::before {
+  content: '';
+  position: absolute;
+  left: -26px; right: -26px; top: -4px; height: calc(100% + 4px);
+  background: linear-gradient(to bottom, #f7f8fa 0, #f7f8fa 46%, rgba(247, 248, 250, 0) 100%);
+  z-index: -1;
+  pointer-events: none;
+}
+body[data-theme="night"] #view-list.is-rank #rankKpis::before {
+  background: linear-gradient(to bottom, #14151a 0, #14151a 46%, rgba(20, 21, 26, 0) 100%);
+}
+
+
+
+/* 吸顶的时长卡：卡面做实，卡片之间透出列表才显得轻 */
+#view-list.is-rank #rankKpis .ep-kpi {
+  background: #ffffff;
+  border: 1px solid rgba(16, 24, 40, .06);
+}
+body[data-theme="night"] #view-list.is-rank #rankKpis .ep-kpi {
+  background: #1c1d24;
+  border-color: rgba(255, 255, 255, .06);
+}
+
+
+
+
+/* ================= 设置页重写（浅色 / 深色共用一套骨架） ================= */
+#view-settings { max-width: 1120px; padding-bottom: 26px; }
+
+#view-settings .set-head {
+  position: static;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 2px 0 16px;
+}
+#view-settings .set-head h1 { font-size: 26px; line-height: 1.2; letter-spacing: .2px; margin: 0; }
+#view-settings .set-head .list-meta { color: var(--text-3); font-size: 12.5px; padding-top: 8px; }
+
+/* 卡片：靠白底 + 细边 + 极浅投影和页面底色拉开层次 */
+#view-settings .setting-block {
+  background: #ffffff;
+  border: 1px solid rgba(16, 24, 40, .08);
+  /* 尺寸骨架：深浅两套完全一致，只允许换颜色 */
+  border-radius: 14px;
+  padding: 14px 18px 14px;
+  margin: 0 0 12px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 18px 36px -30px rgba(16, 24, 40, .55);
+}
+body[data-theme="night"] #view-settings .setting-block {
+  background: #1a1c23;
+  border-color: rgba(255, 255, 255, .07);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 18px 36px -30px rgba(0, 0, 0, .9);
+}
+
+#view-settings .setting-block h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: .2px;
+  margin: 0 0 6px;
+  color: var(--text-1);
+}
+#view-settings .setting-block h3::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+#view-settings .hint {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+  margin: 0 0 8px;
+  max-width: 880px;
+}
+body[data-theme="night"] #view-settings .hint { color: #98a0b3; }
+
+/* 表单：两栏，标签在上 */
+#view-settings .form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 2px 0 14px;
+}
+#view-settings .form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: .2px;
+}
+#view-settings .form input {
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 24, 40, .12);
+  background: #fbfcfe;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--text-1);
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+#view-settings .form input::placeholder { color: #a6adba; }
+#view-settings .form input:focus {
+  outline: none;
+  background: #fff;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(47, 107, 255, .14);
+}
+body[data-theme="night"] #view-settings .form input {
+  background: #14161c;
+  border-color: rgba(255, 255, 255, .10);
+  color: #e7e9ef;
+}
+body[data-theme="night"] #view-settings .form input::placeholder { color: #6b7284; }
+body[data-theme="night"] #view-settings .form input:focus {
+  background: #171922;
+  box-shadow: 0 0 0 3px rgba(124, 108, 255, .22);
+}
+
+/* 按钮 */
+#view-settings .form-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 6px 0 4px;
+}
+#view-settings .primary-btn {
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(180deg, var(--accent), var(--accent-d));
+  box-shadow: 0 8px 18px -10px var(--accent);
+  cursor: pointer;
+}
+#view-settings .primary-btn:hover { filter: brightness(1.05); }
+#view-settings .ghost-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  background: #fbfcfe;
+  border: 1px solid rgba(16, 24, 40, .12);
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+#view-settings .ghost-btn:hover { border-color: var(--accent); color: var(--accent); background: #fff; }
+body[data-theme="night"] #view-settings .ghost-btn {
+  background: #14161c;
+  border-color: rgba(255, 255, 255, .10);
+  color: #c8cdd9;
+}
+body[data-theme="night"] #view-settings .ghost-btn:hover { border-color: var(--accent); color: #cfc7ff; background: #171922; }
+#view-settings .form-msg { font-size: 12px; color: var(--text-3); }
+
+/* 已保存音源 / 文件夹行 */
+#view-settings .saved-servers { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+#view-settings .saved-servers:empty { display: none; }
+#view-settings .saved-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 24, 40, .07);
+  background: #f7f9fc;
+  font-size: 12.5px;
+}
+body[data-theme="night"] #view-settings .saved-row {
+  background: #15171e;
+  border-color: rgba(255, 255, 255, .07);
+}
+#view-settings .sr-name { font-weight: 700; color: var(--text-1); flex: 0 0 auto; }
+#view-settings .sr-url {
+  color: var(--text-3);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#view-settings .mini-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  background: #fff;
+  border: 1px solid rgba(16, 24, 40, .12);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+#view-settings .mini-btn:hover { border-color: var(--accent); color: var(--accent); }
+#view-settings .mini-btn.danger { color: #d9534f; border-color: rgba(217, 83, 79, .3); }
+#view-settings .mini-btn.danger:hover { background: rgba(217, 83, 79, .08); }
+body[data-theme="night"] #view-settings .mini-btn {
+  background: #1e2029;
+  border-color: rgba(255, 255, 255, .12);
+  color: #c8cdd9;
+}
+body[data-theme="night"] #view-settings .mini-btn.danger { color: #ff8b86; border-color: rgba(255, 139, 134, .3); }
+#view-settings .empty { color: var(--text-3); font-size: 12.5px; }
+
+/* 风格配色：色卡 */
+#view-settings .theme-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+#view-settings .theme-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 14px 8px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 24, 40, .10);
+  background: #fbfcfe;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+#view-settings .theme-item:hover { border-color: rgba(16, 24, 40, .22); background: #fff; }
+#view-settings .theme-item.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(47, 107, 255, .12);
+  background: #fff;
+  color: var(--text-1);
+  font-weight: 700;
+}
+#view-settings .theme-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .9), 0 0 0 3px rgba(16, 24, 40, .08);
+}
+body[data-theme="night"] #view-settings .theme-item { background: #15171e; border-color: rgba(255, 255, 255, .09); color: #c8cdd9; }
+body[data-theme="night"] #view-settings .theme-item.on { background: #1e2130; box-shadow: 0 0 0 3px rgba(124, 108, 255, .18); color: #fff; }
+body[data-theme="night"] #view-settings .theme-swatch { box-shadow: 0 0 0 2px #1a1c23, 0 0 0 3px rgba(255, 255, 255, .14); }
+
+/* 选项行 / 开关 / 歌词高亮点 */
+#view-settings .opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px dashed rgba(16, 24, 40, .10);
+}
+#view-settings .opt-row:first-of-type { border-top: 0; }
+body[data-theme="night"] #view-settings .opt-row { border-top-color: rgba(255, 255, 255, .08); }
+#view-settings .opt-label { font-size: 13px; color: var(--text-1); }
+#view-settings .dot-row { display: flex; gap: 10px; align-items: center; }
+#view-settings .dot-item {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px rgba(16, 24, 40, .10);
+  transition: transform .12s, box-shadow .12s;
+}
+#view-settings .dot-item:hover { transform: scale(1.08); }
+#view-settings .dot-item.on { box-shadow: 0 0 0 2px #fff, 0 0 0 3px var(--accent); }
+body[data-theme="night"] #view-settings .dot-item { box-shadow: 0 0 0 2px #1a1c23, 0 0 0 3px rgba(255, 255, 255, .16); }
+body[data-theme="night"] #view-settings .dot-item.on { box-shadow: 0 0 0 2px #1a1c23, 0 0 0 3px #cfc7ff; }
+
+/* 托盘面板：跟着卡片走 */
+#view-settings .tray-panel { display: flex; flex-direction: column; gap: 2px; }
+#view-settings .tray-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px dashed rgba(16, 24, 40, .10);
+}
+#view-settings .tray-row:first-child { border-top: 0; }
+body[data-theme="night"] #view-settings .tray-row { border-top-color: rgba(255, 255, 255, .08); }
+#view-settings .tray-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: rgba(47, 107, 255, .09);
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+body[data-theme="night"] #view-settings .tray-ico { background: rgba(124, 108, 255, .16); }
+#view-settings .tray-text { flex: 1 1 auto; min-width: 0; }
+#view-settings .tray-name { font-size: 13px; color: var(--text-1); font-weight: 600; }
+#view-settings .tray-desc { font-size: 11.5px; color: var(--text-3); margin-top: 3px; line-height: 1.55; }
+
+/* 设置页空状态：左对齐虚线框，别居中飘着 */
+#view-settings .saved-servers > .empty {
+  text-align: left;
+  padding: 12px 14px !important;
+  border: 1px dashed rgba(16, 24, 40, .14);
+  border-radius: 10px;
+  background: rgba(128, 128, 128, .02);
+}
+body[data-theme="night"] #view-settings .saved-servers > .empty {
+  border-color: rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .02);
+}
+
+/* 统计页吸顶看板：时长卡 + 近 7 天一起固定，做成一整块浮起来的卡，而不是一条 bar */
+#view-list.is-rank #rankKpis {
+  position: sticky;
+  top: 91px;
+  z-index: 20;
+  margin: 0 0 12px;
+  padding: 12px 14px 10px;
+  border-radius: 14px;
+  background: #ffffff !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+  border: 1px solid rgba(16, 24, 40, .07);
+  box-shadow: 0 12px 30px -26px rgba(16, 24, 40, .75);
+}
+body[data-theme="night"] #view-list.is-rank #rankKpis {
+  background: #1a1c23 !important;
+  border-color: rgba(255, 255, 255, .07);
+  box-shadow: 0 12px 30px -22px rgba(0, 0, 0, .9);
+}
+#view-list.is-rank #rankKpis::before { display: none !important; }
+#view-list.is-rank #rankKpis .ep-kpis { margin: 0 0 6px; padding: 0; }
+#view-list.is-rank #rankKpis .ep-kpi {
+  background: rgba(47, 107, 255, .06);
+  border-color: transparent;
+  border-radius: 10px;
+}
+body[data-theme="night"] #view-list.is-rank #rankKpis .ep-kpi {
+  background: rgba(124, 108, 255, .13);
+  border-color: transparent;
+}
+#view-list.is-rank #rankKpis .ep-sec-t { margin: 4px 0 6px; }
+#view-list.is-rank #rankKpis .ep-days { margin-bottom: 0; }
+#view-list.is-rank #rankKpis .ep-zero { margin: 4px 0 2px; }
+
+
+
+/* ================= 播放条：歌名行内的 喜欢 + 桌面歌词 ================= */
+.now-playing { width: 300px; }
+.np-meta { min-width: 0; flex: 1; }
+.np-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.np-line .np-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.np-line .heart-btn,
+.np-line .ctrl.mini { flex: 0 0 auto; }
+
+.heart-btn {
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  align-items: center; justify-content: center;
+  color: #b9bfc9;
+  transition: color .15s, transform .15s, background .15s;
+}
+.heart-btn svg { width: 19px; height: 19px; }
+.heart-btn:hover { color: #ff4d6d; background: rgba(255, 77, 109, .09); transform: scale(1.08); }
+.heart-btn.on { color: #ff4d6d; }
+.heart-btn.on svg { filter: drop-shadow(0 1px 5px rgba(255, 77, 109, .38)); }
+
+.ctrl.mini {
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  color: #b9bfc9;
+  transition: color .15s, background .15s;
+}
+.ctrl.mini svg { width: 18px; height: 18px; }
+.ctrl.mini:hover { color: var(--accent-d); background: rgba(var(--accent-rgb), .10); }
+.ctrl.mini.on { color: var(--accent-d); background: rgba(var(--accent-rgb), .14); }
+
+body[data-theme="night"] .heart-btn { color: #6f7783; }
+body[data-theme="night"] .ctrl.mini { color: #6f7783; }
+body[data-theme="night"] .ctrl.mini:hover { color: #a9b2ff; background: rgba(255, 255, 255, .07); }
+body[data-theme="night"] .ctrl.mini.on { color: #a9b2ff; background: rgba(124, 108, 255, .2); }
+/* ================= 浅色模式对比度修复 =================
+ * library.css 当初是照深色底写的（--lib-text 是 92% 白、--lib-sub 是 55% 白），
+ * 放在浅色页面上等于白字白底：曲库统计标签、歌单区、歌曲行的序号/操作按钮全都看不清。
+ * 这里只在浅色主题下把这套变量换回深色字，并把写在浅底上的白色半透明块改成浅灰。
+ * 深色主题、右键菜单/弹窗/全屏歌词这些本来就是深底的组件不受影响。
+ */
+body:not([data-theme="night"]) {
+  --bg: #f1f3f8;
+  --text-3: #868e9b;
+}
+body:not([data-theme="night"]) .side,
+body:not([data-theme="night"]) #songList,
+body:not([data-theme="night"]) #localBar,
+body:not([data-theme="night"]) #view-settings {
+  --lib-line: rgba(16, 24, 40, .10);
+  --lib-text: #1f2126;
+  --lib-sub: #6b7280;
+}
+
+/* 「本地音乐」页的已添加文件夹行：浅色下要浅灰卡片，不然半透明白底看不见 */
+body:not([data-theme="night"]) #localBar .lb-chip {
+  background: rgba(16, 24, 40, .045);
+  border-color: rgba(16, 24, 40, .08);
+}
+
+/* 歌曲行：序号 / 封面占位 / 行内操作按钮 */
+body:not([data-theme="night"]) #songList .s-art {
+  background: rgba(16, 24, 40, .05);
+  color: rgba(16, 24, 40, .30);
+  box-shadow: inset 0 0 0 1px rgba(16, 24, 40, .06);
+}
+body:not([data-theme="night"]) #songList .s-art.has-art {
+  background: transparent;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, .16);
+}
+body:not([data-theme="night"]) #songList .row-act {
+  background: rgba(16, 24, 40, .05);
+  color: #5c6470;
+}
+body:not([data-theme="night"]) #songList .row-act:hover {
+  background: rgba(16, 24, 40, .10);
+  color: #1f2126;
+}
+body:not([data-theme="night"]) #songList .s-idx {
+  color: #98a0ad;
+}
+body:not([data-theme="night"]) #songList .song-row.playing .s-idx {
+  color: var(--accent-d);
+}
+
+/* 设置页「曲库统计」：白卡上的统计格子 + 数字不许折行 */
+body:not([data-theme="night"]) #view-settings .lib-stat {
+  background: #f6f8fb;
+  border-color: rgba(16, 24, 40, .08);
+}
+#view-settings .lib-stat b {
+  white-space: nowrap;
+  letter-spacing: -.2px;
+  font-size: 16.5px;
+}
+#view-settings .lib-stat-grid {
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+}
+body:not([data-theme="night"]) #view-settings .lib-stat span {
+  color: #6b7280;
+}
+body:not([data-theme="night"]) #view-settings .lib-list,
+body:not([data-theme="night"]) #view-settings .lib-dupe-group {
+  border-color: rgba(16, 24, 40, .08);
+}
+/* 歌曲行右侧悬浮操作条：library.css 里用的是深色渐变遮罩（给深色底写的），
+   浅色下会变成一条黑杠，改成白渐变 */
+body:not([data-theme="night"]) .song-row .s-ops {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .96) 22%);
+}
+/* 统计页：最常听两列挪到榜单下面，给它留出呼吸空间 */
+#view-list.is-rank #rankCols { margin: 20px 0 8px; }
+#view-list.is-rank #rankCols .stat-cols { padding: 0 2px; }
+/* 吸顶看板下沿加一层渐隐，榜单从下面滚过时不是硬切一行 */
+#view-list.is-rank #rankKpis::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: -15px;
+  height: 15px;
+  pointer-events: none;
+  background: linear-gradient(rgba(241, 243, 248, .92), rgba(241, 243, 248, 0));
+}
+body[data-theme="night"] #view-list.is-rank #rankKpis::after {
+  background: linear-gradient(rgba(20, 21, 26, .92), rgba(20, 21, 26, 0));
+}
+/* ===== 08 修正：曲库统计 6 格等宽 + 浅色设置页分隔 + 侧栏浅色弱文字 ===== */
+#view-settings .lib-stat-grid {
+  display: grid !important;
+  grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  gap: 10px;
+}
+#view-settings .lib-stat { min-width: 0; }
+#view-settings .lib-stat b, #view-settings .lib-stat span { overflow: hidden; text-overflow: ellipsis; }
+
+/* 浅色：白卡之间靠很淡的描边 + 阴影分层，避免整页一片白 */
+body:not([data-theme="night"]) #view-settings .setting-block {
+  background: #fff;
+  border: 1px solid rgba(16, 24, 40, .07);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .035);
+}
+body:not([data-theme="night"]) #view-settings .setting-block h3 { color: #101828; }
+body:not([data-theme="night"]) #view-settings .setting-block .hint,
+body:not([data-theme="night"]) #view-settings .setting-block p.hint { color: #667085; }
+body:not([data-theme="night"]) #view-settings input,
+body:not([data-theme="night"]) #view-settings select {
+  background: #f8f9fb;
+  border-color: rgba(16, 24, 40, .12);
+  color: #101828;
+}
+body:not([data-theme="night"]) #view-settings .lib-stat { background: #f4f7fb; border-color: rgba(16, 24, 40, .07); }
+
+/* 浅色：侧栏最下面那行弱提示别写太淡 */
+body:not([data-theme="night"]) .side .playlist-empty,
+body:not([data-theme="night"]) .side .hint,
+body:not([data-theme="night"]) .side .pl-empty { color: #8a93a3; }
+/* ===== 09 统计页：时长看板移到页头右侧（位置2），随页头一起吸顶 ===== */
+#rankKpis { display: none; }
+#view-list.is-rank .list-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 26px;
+  padding-top: 10px;
+  padding-bottom: 12px;
+}
+#view-list.is-rank .list-head .lh-txt { flex: 0 0 auto; padding-top: 2px; }
+#view-list.is-rank .list-head .list-actions { display: none !important; }
+#view-list.is-rank .list-head #rankKpis {
+  display: block;
+  position: static !important;
+  top: auto !important;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 660px;
+  margin: 0 !important;
+  padding: 10px 14px 8px !important;
+  border-radius: 14px;
+  background: #ffffff !important;
+  border: 1px solid rgba(16, 24, 40, .07);
+  box-shadow: 0 2px 6px -2px rgba(16, 24, 40, .06), 0 10px 26px -20px rgba(16, 24, 40, .5);
+}
+body[data-theme="night"] #view-list.is-rank .list-head #rankKpis {
+  background: #1a1c23 !important;
+  border-color: rgba(255, 255, 255, .07);
+  box-shadow: 0 10px 26px -20px rgba(0, 0, 0, .9);
+}
+#view-list.is-rank .list-head #rankKpis::after { display: none !important; }
+#view-list.is-rank .list-head #rankKpis .ep-kpis { margin: 0 0 6px; gap: 8px; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi { padding: 7px 10px; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi b { font-size: 16px; }
+#view-list.is-rank .list-head #rankKpis .ep-sec-t { margin: 2px 0 4px; font-size: 10.5px; }
+#view-list.is-rank .list-head #rankKpis .ep-days { height: 54px; margin: 0; }
+#view-list.is-rank .list-head #rankKpis .ep-day i { font-size: 9.5px; }
+#view-list.is-rank .list-head #rankKpis .ep-zero { margin: 2px 0 0; padding: 8px 10px; font-size: 11.5px; }
+/* 吸顶之后内容不要顶到页头上 */
+#view-list.is-rank .song-row { scroll-margin-top: 190px; }
+#view-list.is-rank #statDash { margin-top: 4px; }
+/* 统计页吸顶时整条页头做磨砂玻璃，榜单从下面滚过不会透出半截歌名 */
+#view-list.is-rank .list-head.stuck {
+  background: rgba(241, 243, 248, .86);
+  -webkit-backdrop-filter: blur(20px) saturate(1.24);
+  backdrop-filter: blur(20px) saturate(1.24);
+  border-bottom: 1px solid rgba(16, 24, 40, .06);
+  box-shadow: 0 14px 30px -26px rgba(16, 24, 40, .55);
+}
+body[data-theme="night"] #view-list.is-rank .list-head.stuck {
+  background: rgba(16, 18, 24, .84);
+  border-bottom-color: rgba(255, 255, 255, .07);
+}
+/* 统计页「最常听」两列回到播放排行榜上方（看板上移后这块空了） */
+#view-list.is-rank #rankCols { margin: 2px 0 18px; }
+
+/* ===== 10 播放条：桌面歌词按钮放大 + 与爱心上下居中对齐 ===== */
+.np-line { align-items: center !important; }
+.np-line #btnDlyric,
+.np-line #btnFav {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  padding: 0;
+}
+.np-line #btnDlyric { width: 28px; height: 28px; }
+.np-line #btnDlyric svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+  margin: 0;
+}
+.np-line #btnDlyric.busy { opacity: .55; }
+/* 无缝切歌开关：和桌面歌词同尺寸，关闭时压暗，一眼能看出状态 */
+.np-line #btnGapless {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+}
+.np-line #btnGapless svg { width: 20px; height: 20px; display: block; margin: 0; }
+.np-line #btnGapless:not(.on) { color: #b6bcc6; }
+.np-line #btnGapless:not(.on):hover { color: var(--accent-d); }
+/* 爱心和歌词按钮都统一到 28px 方块，视觉重心一致 */
+.np-line #btnFav { width: 28px; height: 28px; }
+.np-line #btnFav svg { width: 20px; height: 20px; display: block; }
+/* ===== 11 全部歌曲：分页条 ===== */
+.pg-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 8px 2px 10px;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.pg-bar:last-child { padding-bottom: 24px; }
+.pg-size { display: flex; align-items: center; gap: 6px; }
+.pg-size .pg-sel {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.pg-info { color: var(--text-3); }
+.pg-nav { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.pg-btn, .pg-num {
+  height: 28px;
+  min-width: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.pg-btn:hover:not(:disabled), .pg-num:hover:not(.on) { background: rgba(128, 128, 128, .08); color: var(--text); }
+.pg-btn:disabled { opacity: .38; cursor: default; }
+.pg-num.on {
+  background: var(--accent);
+  border-color: transparent;
+  color: #06240f;
+  font-weight: 700;
+}
+body[data-theme="night"] .pg-num.on { color: #06120a; }
+.pg-dot { color: var(--text-3); padding: 0 2px; }
+body:not([data-theme="night"]) .pg-size .pg-sel { background: #fff; border-color: rgba(16, 24, 40, .12); }
+body:not([data-theme="night"]) .pg-btn,
+body:not([data-theme="night"]) .pg-num { border-color: rgba(16, 24, 40, .12); }
+/* ===== 12 统计页：时间块缩小 + 常听两列上移到页头右侧 ===== */
+#view-list.is-rank .list-head #rankKpis {
+  max-width: none !important;
+  padding: 8px 12px !important;
+}
+#view-list.is-rank .list-head #rankKpis .rk-split {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+  gap: 14px;
+  align-items: start;
+}
+#view-list.is-rank .list-head #rankKpis .rk-split-l {
+  min-width: 0;
+  padding-right: 14px;
+  border-right: 1px solid rgba(16, 24, 40, .07);
+}
+body[data-theme="night"] #view-list.is-rank .list-head #rankKpis .rk-split-l {
+  border-right-color: rgba(255, 255, 255, .07);
+}
+#view-list.is-rank .list-head #rankKpis .rk-split-r { min-width: 0; }
+/* 时间卡片压实：整体缩小 */
+#view-list.is-rank .list-head #rankKpis .ep-kpis { margin: 0 0 4px !important; gap: 6px !important; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi {
+  padding: 5px 9px !important;
+  border-radius: 8px !important;
+}
+#view-list.is-rank .list-head #rankKpis .ep-kpi span { font-size: 10px; margin-bottom: 0; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi b { font-size: 14.5px !important; }
+#view-list.is-rank .list-head #rankKpis .ep-sec-t { margin: 0 0 3px !important; font-size: 10px !important; }
+#view-list.is-rank .list-head #rankKpis .ep-days { height: 40px !important; gap: 5px; }
+#view-list.is-rank .list-head #rankKpis .ep-day { gap: 3px; }
+#view-list.is-rank .list-head #rankKpis .ep-day .bar { border-radius: 3px 3px 0 0; }
+#view-list.is-rank .list-head #rankKpis .ep-day i { font-size: 9px; }
+#view-list.is-rank .list-head #rankKpis .ep-zero { margin: 0 !important; padding: 6px 8px; font-size: 11px; }
+/* 常听两列：塞进同一块看板，压到 5 行不撑高 */
+#view-list.is-rank .list-head #rankKpis .stat-cols {
+  grid-template-columns: 1fr 1fr;
+  gap: 0 20px;
+  margin: 0;
+}
+#view-list.is-rank .list-head #rankKpis .stat-cols .ep-sec-t { margin-top: 0 !important; }
+#view-list.is-rank .list-head #rankKpis .ep-list { gap: 2px; margin-bottom: 0; }
+#view-list.is-rank .list-head #rankKpis .ep-item { font-size: 11px; gap: 6px; line-height: 1.55; }
+#view-list.is-rank .list-head #rankKpis .ep-item .vv { font-size: 10px; }
+/* 底部那块空的常听区彻底不再出现 */
+#view-list.is-rank #rankCols { display: none !important; }
+@media (max-width: 980px) {
+  #view-list.is-rank .list-head #rankKpis .rk-split { grid-template-columns: 1fr; gap: 8px; }
+  #view-list.is-rank .list-head #rankKpis .rk-split-l { border-right: 0; padding-right: 0; }
+}
+/* 左栏：时间卡在上、柱图跟着，右栏两列从顶对齐 */
+#view-list.is-rank .list-head #rankKpis .rk-split { align-items: start; }
+#view-list.is-rank .list-head #rankKpis .rk-split-l { display: flex; flex-direction: column; }
+#view-list.is-rank .list-head #rankKpis .rk-split-l .ep-days { margin-top: 6px !important; height: 62px !important; }
+#view-list.is-rank .list-head #rankKpis .rk-split-r .stat-cols { align-content: start; }
+
+
+/* 时间卡数值不许折行（分两栏后被挤窄过） */
+#view-list.is-rank .list-head #rankKpis .ep-kpi { padding: 5px 7px !important; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi b { font-size: 13.5px !important; white-space: nowrap; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi span { white-space: nowrap; }
+
+/* ===== 13 浅色设置页：卡片改浅灰面板（只换颜色，尺寸骨架与深色完全一致） ===== */
+body:not([data-theme="night"]) #view-settings .setting-block {
+  background: #f7f9fc;
+  border: 1px solid rgba(16, 24, 40, .09);
+  box-shadow: 0 1px 0 #ffffff inset, 0 10px 22px -20px rgba(16, 24, 40, .55);
+}
+body:not([data-theme="night"]) #view-settings .setting-block h3 { color: #101828; }
+body:not([data-theme="night"]) #view-settings .setting-block .hint,
+body:not([data-theme="night"]) #view-settings .setting-block p.hint { color: #5f6b7d; }
+/* 灰面板上的控件回到白底，靠底色反差分层 */
+body:not([data-theme="night"]) #view-settings input,
+body:not([data-theme="night"]) #view-settings select {
+  background: #ffffff;
+  border-color: rgba(16, 24, 40, .14);
+}
+/* 曲库统计格子：浅灰面板上给白底小块 */
+body:not([data-theme="night"]) #view-settings .lib-stat {
+  background: #ffffff;
+  border-color: rgba(16, 24, 40, .09);
+}
+/* 主题药丸 / 托盘图标块在白底上才有人样 */
+body:not([data-theme="night"]) #view-settings .theme-item { background: #ffffff; }
+body:not([data-theme="night"]) #view-settings .theme-item:hover { background: #ffffff; border-color: rgba(16, 24, 40, .24); }
+body:not([data-theme="night"]) #view-settings .tray-ico { background: #ffffff; }
+
+/* ===== 14 统计页最终版：时间看板留在页头右侧，常听两列回到正文（排行榜上面） ===== */
+#view-list.is-rank .list-head #rankKpis {
+  max-width: 720px !important;
+  margin-left: auto !important;
+  padding: 10px 14px 8px !important;
+}
+#view-list.is-rank .list-head #rankKpis .rk-split { display: block; }
+#view-list.is-rank .list-head #rankKpis .rk-split-l { border-right: 0; padding-right: 0; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi { padding: 6px 10px !important; }
+#view-list.is-rank .list-head #rankKpis .ep-kpi b { font-size: 15px !important; }
+#view-list.is-rank .list-head #rankKpis .ep-days { margin-top: 4px !important; height: 62px !important; }
+
+/* 常听两列：正文上半部分，左右各一列，不铺满也不贴底 */
+#view-list.is-rank #rankCols {
+  display: block !important;
+  margin: 4px 0 18px !important;
+}
+#view-list.is-rank #rankCols .stat-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 56px;
+  margin: 0;
+  padding: 0;
+}
+#view-list.is-rank #rankCols .stat-cols .ep-sec-t {
+  margin: 0 0 6px !important;
+  font-size: 11px;
+  letter-spacing: .4px;
+  color: var(--text-3);
+}
+#view-list.is-rank #rankCols .ep-list { gap: 6px; margin-bottom: 0; }
+#view-list.is-rank #rankCols .ep-item { font-size: 12.5px; }
+#view-list.is-rank #rankCols .ep-item .vv { font-size: 11px; }
+
+/* 常听两列内部再折成 2 列：歌手 10 条 / 歌曲 10 条，共 4 列 20 条 */
+#view-list.is-rank #rankCols .ep-list.ep-list-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(5, auto);
+  grid-auto-flow: column;
+  gap: 6px 24px;
+  align-items: start;
+}
+#view-list.is-rank #rankCols .ep-list.ep-list-2 .ep-item { min-width: 0; }
+#view-list.is-rank #rankCols .ep-list.ep-list-2 .nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#view-list.is-rank #rankCols .ep-list.ep-list-2 .vv { flex: 0 0 auto; margin-left: 8px; }
+
+/* 常听两列的标题：只在每组出现一次，居中做成药丸状（看着像按钮，不可点） */
+#view-list.is-rank #rankCols .stat-col > .ep-sec-t {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto 9px !important;
+  padding: 4px 18px;
+  border: 1px solid rgba(16, 24, 40, .14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .72);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: #4b5563;
+  cursor: default;
+  user-select: none;
+}
+body[data-theme="night"] #view-list.is-rank #rankCols .stat-col > .ep-sec-t {
+  border-color: rgba(255, 255, 255, .13);
+  background: rgba(255, 255, 255, .05);
+  color: #c3c9d6;
+}
+
+/* 常听四列：两组之间加灰色竖线分隔，列间距拉开 */
+#view-list.is-rank #rankCols .stat-cols { gap: 0 84px !important; }
+#view-list.is-rank #rankCols .stat-cols .stat-col + .stat-col {
+  border-left: 1px solid rgba(16, 24, 40, .13);
+  padding-left: 84px;
+}
+body[data-theme="night"] #view-list.is-rank #rankCols .stat-cols .stat-col + .stat-col {
+  border-left-color: rgba(255, 255, 255, .14);
+}
+#view-list.is-rank #rankCols .ep-list.ep-list-2 { gap: 6px 34px; }
+
+/* 吸顶页头：去掉那条 1px 硬细线，改纯磨砂 + 柔和投影，底色加厚避免内容透字 */
+#view-list .list-head.stuck,
+#view-list.is-rank .list-head.stuck {
+  border-bottom: 0 !important;
+  background: rgba(241, 243, 248, .97) !important;
+  box-shadow: 0 16px 26px -24px rgba(16, 24, 40, .55) !important;
+}
+body[data-theme="night"] #view-list .list-head.stuck,
+body[data-theme="night"] #view-list.is-rank .list-head.stuck {
+  border-bottom: 0 !important;
+  background: rgba(16, 18, 24, .96) !important;
+  box-shadow: 0 16px 26px -22px rgba(0, 0, 0, .95) !important;
+}
+
+/* 统计页页头：时间看板上移一点，并与「听歌统计」标题块垂直居中对齐 */
+#view-list.is-rank .list-head {
+  align-items: center !important;
+  padding-top: 2px !important;
+  padding-bottom: 10px !important;
+}
+#view-list.is-rank .list-head .lh-txt { padding-top: 0 !important; }
+#view-list.is-rank .list-head #rankKpis { margin-top: -6px !important; }
+
+/* 常听两列真正等分：中间留白由两侧各半承担，避免右列被 padding 挤窄 */
+#view-list.is-rank #rankCols .stat-cols { gap: 0 !important; }
+#view-list.is-rank #rankCols .stat-cols .stat-col { padding: 0 44px; }
+#view-list.is-rank #rankCols .stat-cols .stat-col:first-child { padding-left: 0; }
+#view-list.is-rank #rankCols .stat-cols .stat-col + .stat-col {
+  padding-left: 44px;
+  padding-right: 0;
+}
+
+/* 常听两列：内部 4 列统一等宽铺满，歌名左、时长右对齐，左右两组看起来完全对称 */
+#view-list.is-rank #rankCols .ep-list.ep-list-2 {
+  width: 100% !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  column-gap: 26px !important;
+}
+#view-list.is-rank #rankCols .ep-list.ep-list-2 .ep-item { width: 100%; }
+#view-list.is-rank #rankCols .ep-list.ep-list-2 .ep-item .nm { flex: 1 1 auto; }
+#view-list.is-rank #rankCols .ep-list.ep-list-2 .ep-item .vv { margin-left: auto !important; text-align: right; }
+
+/* 常听两列：严格 50/50 等分，竖线用绝对定位画在正中间，两侧各留 44px */
+#view-list.is-rank #rankCols .stat-cols {
+  position: relative;
+  grid-template-columns: 1fr 1fr !important;
+  gap: 0 !important;
+}
+#view-list.is-rank #rankCols .stat-cols::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: rgba(16, 24, 40, .13);
+  pointer-events: none;
+}
+body[data-theme="night"] #view-list.is-rank #rankCols .stat-cols::before {
+  background: rgba(255, 255, 255, .14);
+}
+#view-list.is-rank #rankCols .stat-cols .stat-col { padding: 0 !important; border-left: 0 !important; }
+#view-list.is-rank #rankCols .stat-cols .stat-col:first-child { padding-right: 44px !important; }
+#view-list.is-rank #rankCols .stat-cols .stat-col + .stat-col { padding-left: 44px !important; }
+
+/* ===== 15 设置页按钮/控件统一规格（深浅同尺寸，只换配色） ===== */
+#view-settings .form input,
+#view-settings select { height: 36px; border-radius: 9px; }
+
+#view-settings .primary-btn,
+#view-settings .ghost-btn {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+#view-settings .ghost-btn { font-weight: 600; }
+
+#view-settings .mini-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+#view-settings .form-actions { gap: 8px; margin: 4px 0 2px; }
+#view-settings .saved-row { padding: 8px 10px; gap: 8px; }
+
+/* 深色：主按钮保持实心主色，次按钮描边半透明，避免两套观感割裂 */
+body[data-theme="night"] #view-settings .ghost-btn {
+  background: rgba(255, 255, 255, .04);
+  border-color: rgba(255, 255, 255, .12);
+  color: #cfd4df;
+}
+body[data-theme="night"] #view-settings .ghost-btn:hover {
+  background: rgba(255, 255, 255, .08);
+  border-color: var(--accent);
+  color: #fff;
+}
+body:not([data-theme="night"]) #view-settings .ghost-btn {
+  background: #ffffff;
+  border-color: rgba(16, 24, 40, .14);
+  color: #445065;
+}
+body:not([data-theme="night"]) #view-settings .ghost-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: #ffffff;
+}
+
+/* ===== 16 浅色设置页：所有按钮补一圈深色线框，边界清楚 ===== */
+body:not([data-theme="night"]) #view-settings .primary-btn,
+body:not([data-theme="night"]) #view-settings .ghost-btn,
+body:not([data-theme="night"]) #view-settings .mini-btn {
+  border: 1px solid #33415a !important;
+}
+/* 主按钮同样用深色线框，和次按钮一个重量 */
+body:not([data-theme="night"]) #view-settings .primary-btn {
+  border-color: #253044 !important;
+  background-clip: padding-box;
+  box-shadow: 0 0 0 1px rgba(37, 48, 68, .35), 0 6px 14px -10px rgba(16, 24, 40, .45);
+}
+body:not([data-theme="night"]) #view-settings .ghost-btn:hover,
+body:not([data-theme="night"]) #view-settings .mini-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+body:not([data-theme="night"]) #view-settings .mini-btn.danger {
+  border-color: rgba(16, 24, 40, .52);
+  color: #d1453f;
+}
+body:not([data-theme="night"]) #view-settings .mini-btn.danger:hover {
+  border-color: #d1453f;
+  color: #c0392b;
+  background: rgba(217, 83, 79, .06);
+}
+
+/* ===== 17 浅色设置页：小控件同样补深色线框（配色块、开关、托盘、统计格） ===== */
+body:not([data-theme="night"]) #view-settings .theme-item {
+  border: 1px solid #33415a !important;
+  background: #ffffff;
+}
+body:not([data-theme="night"]) #view-settings .theme-item.on {
+  border-color: #253044 !important;
+  box-shadow: 0 0 0 3px rgba(37, 48, 68, .12);
+}
+body:not([data-theme="night"]) #view-settings .dot-item {
+  border: 1px solid #33415a !important;
+}
+body:not([data-theme="night"]) #view-settings .switch {
+  border: 1px solid #33415a !important;
+}
+body:not([data-theme="night"]) #view-settings .switch.on {
+  border-color: #253044 !important;
+}
+body:not([data-theme="night"]) #view-settings .tray-switch {
+  border: 1px solid #33415a !important;
+}
+body:not([data-theme="night"]) #view-settings .tray-switch.on {
+  border-color: #253044 !important;
+}
+body:not([data-theme="night"]) #view-settings .tray-ico,
+body:not([data-theme="night"]) #view-settings .tray-btn,
+body:not([data-theme="night"]) #view-settings .tray-color {
+  border: 1px solid #33415a !important;
+}
+body:not([data-theme="night"]) #view-settings .lib-stat {
+  border: 1px solid rgba(37, 48, 68, .34) !important;
+}
+
+/* ===== 18 启动与托盘：整块收进卡片内，右侧控件不再顶到/越出边框 ===== */
+#view-settings .tray-panel {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+#view-settings .tray-row {
+  box-sizing: border-box;
+  padding: 11px 14px;
+  gap: 10px;
+}
+#view-settings .tray-row > .tray-switch,
+#view-settings .tray-row > .tray-range,
+#view-settings .tray-row > .tray-color,
+#view-settings .tray-row > .tray-btn { flex: 0 0 auto; margin-left: auto; }
+#view-settings .tray-text { flex: 1 1 auto; min-width: 0; }
+#view-settings .tray-desc { white-space: normal; }
+#view-settings .tray-input { box-sizing: border-box; width: 100%; max-width: 100%; }
+#view-settings .tray-range { width: 108px; max-width: 40%; }
+
+/* 只读行（全局快捷键）保持左对齐，不参与右侧控件对齐 */
+#view-settings .tray-row-readonly { justify-content: flex-start !important; }
+#view-settings .tray-row-readonly .tray-ico { flex: 0 0 30px !important; width: 30px !important; }
+#view-settings .tray-row-readonly .tray-text { flex: 1 1 auto !important; margin-left: 0 !important; text-align: left !important; }
+
+/* ===== 19 设置页扩展区块按钮：浅色加深色线框（lib-btn 原本按深色写死白描边） ===== */
+#view-settings .lib-btn {
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  line-height: 1;
+}
+body:not([data-theme="night"]) #view-settings .lib-btn {
+  border: 1px solid #33415a;
+  background: #ffffff;
+  color: #3c4760;
+}
+body:not([data-theme="night"]) #view-settings .lib-btn:hover {
+  background: #f3f6fb;
+  border-color: #253044;
+}
+body:not([data-theme="night"]) #view-settings .lib-btn.primary {
+  border-color: #253044;
+  color: #ffffff;
+  background-clip: padding-box;
+  box-shadow: 0 0 0 1px rgba(37, 48, 68, .28), 0 6px 14px -10px rgba(16, 24, 40, .45);
+}
+body:not([data-theme="night"]) #view-settings .lib-btn.ghost {
+  border-color: #33415a;
+  background: #ffffff;
+}
+body:not([data-theme="night"]) #view-settings .lib-btn.danger {
+  border-color: #c0504a;
+  color: #c0504a;
+}
+body[data-theme="night"] #view-settings .lib-btn {
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(255, 255, 255, .04);
+  color: #cfd4df;
+}
+body[data-theme="night"] #view-settings .lib-btn.primary {
+  border-color: transparent;
+  color: #08110b;
+}
+
+/* 设置页下拉框与按钮同规格 */
+#view-settings .lib-row select,
+#view-settings #orgBy {
+  box-sizing: border-box;
+  height: 32px;
+  border-radius: 9px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+body:not([data-theme="night"]) #view-settings .lib-row select {
+  border: 1px solid #33415a;
+  background: #ffffff;
+  color: #3c4760;
+}
+
+/* 曲库统计：数值小一号，长数字不再被截断 */
+#view-settings .lib-stat b {
+  font-size: 15px;
+  white-space: normal;
+  word-break: break-all;
+  line-height: 1.35;
+}
+
+/* 主按钮强制主色渐变底 + 白字，避免被全局 .primary 样式压掉 */
+body:not([data-theme="night"]) #view-settings .lib-btn.primary {
+  background: linear-gradient(180deg, var(--accent), var(--accent-d)) !important;
+  background-clip: padding-box;
+  border: 1px solid #253044 !important;
+  color: #ffffff !important;
+  font-weight: 700;
+}
+body[data-theme="night"] #view-settings .lib-btn.primary {
+  background: linear-gradient(180deg, var(--accent), var(--accent-d)) !important;
+  color: #08110b !important;
+  border: 1px solid transparent !important;
+}
+
+/* ===== 20 浅色侧栏「我的歌单」整块可读（原来用深色写死的白描边/白字，浅色下看不见） ===== */
+body:not([data-theme="night"]) .sidebar .side-title { color: #6b7688; }
+body:not([data-theme="night"]) .sidebar .pl-head span { color: #344054; font-weight: 700; }
+body:not([data-theme="night"]) .sidebar .pl-add {
+  color: #344054;
+  border: 1px solid #33415a;
+  background: #ffffff;
+  font-weight: 700;
+}
+body:not([data-theme="night"]) .sidebar .pl-add:hover {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent-d);
+}
+body:not([data-theme="night"]) .sidebar .pl-empty,
+body:not([data-theme="night"]) .sidebar .playlist-empty { color: #7a8497; }
+body:not([data-theme="night"]) .sidebar .side-footer,
+body:not([data-theme="night"]) .sidebar .side-footer span { color: #8a93a3; }
+
+/* ===== 21 首页：快速开始三张卡与「今天为你推荐」之间留出呼吸距离 ===== */
+#view-home .cards { margin-bottom: 22px; }
+#homeRecommend { margin-top: 0; }
+#view-home #homeRecommend > .rec-card { margin-top: 0; }
+
+/* ===== 22 浅色：歌曲行悬停要看得见（主色淡染 + 左侧主色条 + 细内描边） ===== */
+body:not([data-theme="night"]) .song-row:hover {
+  background: rgba(var(--accent-rgb), .10);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px rgba(16, 24, 40, .08);
+}
+body:not([data-theme="night"]) .song-row:hover .s-title { color: #101828; }
+body:not([data-theme="night"]) .song-row.playing:hover {
+  background: rgba(var(--accent-rgb), .18);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px rgba(16, 24, 40, .10);
+}
+/* 侧栏歌单项同样加强 */
+body:not([data-theme="night"]) .side-item:hover {
+  background: rgba(var(--accent-rgb), .10);
+  color: #101828;
+}
+
+/* ===== 23 浅色：右键菜单（光标处弹出）与行内操作条 深字可读 ===== */
+body:not([data-theme="night"]) .ctx-menu {
+  background: #ffffff;
+  border: 1px solid #cfd5df;
+  box-shadow: 0 16px 38px rgba(16, 24, 40, .18);
+  color: #101828;
+}
+body:not([data-theme="night"]) .ctx-item { color: #344054; border-radius: 7px; }
+body:not([data-theme="night"]) .ctx-item:hover { background: rgba(37, 48, 68, .09); color: #101828; }
+body:not([data-theme="night"]) .ctx-item.danger { color: #d92d20; }
+body:not([data-theme="night"]) .ctx-item.danger:hover { background: rgba(217, 45, 32, .09); color: #b42318; }
+body:not([data-theme="night"]) .ctx-sub { color: #667085; }
+body:not([data-theme="night"]) .ctx-sep { background: rgba(16, 24, 40, .10); }
+
+/* 行内操作条：原来压了一条近黑色渐变，浅色下很脏 */
+body:not([data-theme="night"]) .song-row .s-ops {
+  background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.96) 24%, #fff 100%);
+}
+body:not([data-theme="night"]) .row-act {
+  background: #ffffff;
+  border: 1px solid #33415a;
+  color: #3c4760;
+}
+body:not([data-theme="night"]) .row-act:hover { background: #eef2f8; color: #101828; border-color: #253044; }
+
+/* ===== 24 歌曲行之间留缝：正在播放底色与悬停底色不再粘成一块 ===== */
+.song-row { margin-bottom: 6px; padding: 7px 12px; }
+.song-row:last-child { margin-bottom: 0; }
+/* 正在播放行常驻左侧主色条，和悬停行区分开 */
+body:not([data-theme="night"]) .song-row.playing { box-shadow: inset 3px 0 0 var(--accent); }
+body:not([data-theme="night"]) .song-row.playing:hover {
+  background: rgba(var(--accent-rgb), .16);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px rgba(16, 24, 40, .10);
+}
+

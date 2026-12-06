@@ -1,0 +1,176 @@
+/* =========================================================================
+ * 第 11 项样式：每日推荐卡片 + 情绪地图
+ * 情绪色也走 CSS 变量（--mood-1..4），暗色主题单独调暗，JS 只读变量不写死颜色
+ * ========================================================================= */
+
+:root {
+  --mood-1: #7bc47f;   /* 安静：绿色系 */
+  --mood-2: #ddc164;   /* 轻快：黄色系 */
+  --mood-3: #e08383;   /* 热烈：红色系 */
+  --mood-4: #7b9fd4;   /* 深沉：蓝色系 */
+}
+body[data-theme="night"] {
+  --mood-1: #4f8b5c;
+  --mood-2: #9d8a45;
+  --mood-3: #9d5757;
+  --mood-4: #526f9c;
+}
+
+/* ---------------- 每日推荐 ---------------- */
+.rec-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+
+.rec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.rec-head-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
+
+.rec-ico {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+}
+.rec-ico svg { width: 17px; height: 17px; }
+
+.rec-title { font-size: 14px; font-weight: 700; color: var(--text); line-height: 19px; }
+.rec-sub { font-size: 12px; color: var(--text-3); line-height: 16px; }
+
+.rec-refresh {
+  margin-left: auto;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  transition: color .16s, background .16s;
+}
+.rec-refresh:hover { color: var(--accent-d); background: var(--accent-l); }
+.rec-refresh svg { width: 15px; height: 15px; }
+.rec-refresh.spin svg { animation: rec-spin .8s linear infinite; }
+@keyframes rec-spin { to { transform: rotate(360deg); } }
+
+.rec-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 12px;
+}
+
+.rec-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 44px;
+  padding: 0 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.rec-item:hover { background: var(--hover); }
+
+.rec-idx { flex: 0 0 auto; width: 20px; font-size: 12px; color: var(--text-3); }
+.rec-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.rec-name {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rec-art {
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rec-size { flex: 0 0 auto; font-size: 12px; color: var(--text-3); }
+.rec-play {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+  opacity: 0;
+  transition: opacity .15s;
+}
+.rec-play svg { width: 11px; height: 11px; }
+.rec-item:hover .rec-play { opacity: 1; }
+
+.rec-empty { padding: 16px 8px; font-size: 13px; color: var(--text-3); }
+
+/* ---------------- 情绪地图 ---------------- */
+.mood-wrap { display: flex; flex-direction: column; gap: 12px; height: 100%; }
+
+.mood-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.mood-title { font-size: 20px; font-weight: 700; color: var(--text); }
+
+.mood-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto; }
+.mood-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); }
+.mood-tag i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.md-1 { background: var(--mood-1); }
+.md-2 { background: var(--mood-2); }
+.md-3 { background: var(--mood-3); }
+.md-4 { background: var(--mood-4); }
+.mood-note { font-size: 12px; color: var(--text-3); }
+
+.mood-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 260px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.mood-canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+
+.mood-tip {
+  position: absolute;
+  z-index: 5;
+  display: none;
+  max-width: 240px;
+  padding: 7px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .16);
+  pointer-events: none;
+}
+.mt-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mt-sub { font-size: 12px; color: var(--text-3); line-height: 16px; margin-top: 2px; }
+
+.mood-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--text-3);
+}

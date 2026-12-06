@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="format-detection" content="telephone=no" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: fnaimg: https: http:; media-src 'self' fnaudio: file:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'" />
+<title>飞牛音乐</title>
+<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="tray-settings.css" />
+<link rel="stylesheet" href="podcast.css" />
+<link rel="stylesheet" href="radio.css" />
+<link rel="stylesheet" href="search-online.css" />
+<link rel="stylesheet" href="recommend.css" />
+    <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="extras.css" />
+    <link rel="stylesheet" href="account.css" />
+    <link rel="stylesheet" href="appearance.css" />
+<link rel="stylesheet" href="mobile.css" />
+</head>
+<body>
+<div class="app">
+
+  <!-- 顶部标题栏 -->
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <img class="brand-logo" src="brand.png" alt="" draggable="false" />
+      <span class="brand-name">飞牛音乐</span>
+    </div>
+
+
+    <div class="searchbox">
+      <span class="search-ico">⌕</span>
+      <input id="searchInput" type="text" placeholder="搜索歌曲、歌手、专辑" spellcheck="false" />
+      <button class="search-clear" id="searchClear" title="清空">✕</button>
+    </div>
+
+    <div class="titlebar-right">
+      <button class="icon-btn ghost" id="btnTheme" title="切换深色玻璃 / 浅色"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5 8.6 8.6 0 1 0 20.5 14.6z"/></svg></button>
+      <button class="icon-btn ghost" id="btnRefresh" title="重新扫描当前音源"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4.5V10h-5.5"/></svg></button>
+      <div class="winbtns">
+        <button class="winbtn" id="btnMin" title="最小化">─</button>
+        <button class="winbtn" id="btnMax" title="最大化">▢</button>
+        <button class="winbtn close" id="btnClose" title="关闭">✕</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="body">
+    <!-- 左侧导航 -->
+    <aside class="sidebar">
+      <div class="side-group">
+        <div class="side-title">在线音乐</div>
+        <div class="side-item active" data-view="home">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></span><span>推荐</span>
+        </div>
+        <div class="side-item" data-view="all">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span>全部歌曲</span>
+          <span class="si-badge" id="badgeAll">0</span>
+        </div>
+      </div>
+
+      <div class="side-group">
+        <div class="side-title">我的音乐</div>
+        <div class="side-item" data-view="favorite">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.7-7-9.4A4.1 4.1 0 0 1 12 7a4.1 4.1 0 0 1 7 3.6C19 15.3 12 20 12 20z"/></svg></span><span>我喜欢</span>
+          <span class="si-badge" id="badgeFav">0</span>
+        </div>
+        <div class="side-item" data-view="recent">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span><span>最近播放</span>
+        </div>
+        <div class="side-item" data-view="rank">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V11M12 19V5M19 19v-5"/></svg></span><span>听歌统计</span>
+        </div>
+      </div>
+
+      <div class="side-group">
+        <div class="side-title">发现</div>
+        <div class="side-item" data-view="podcast">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="10" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span>播客</span>
+        </div>
+        <div class="side-item" data-view="radio">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><path d="M6.5 6.5a7.8 7.8 0 0 0 0 11M17.5 6.5a7.8 7.8 0 0 1 0 11"/></svg></span><span>网络电台</span>
+        </div>
+        <div class="side-item" data-view="online">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></span><span>在线搜索</span>
+        </div>
+        <div class="side-item" data-view="mood">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17 9 11l3.5 3.5L20 6"/><path d="M4 20h16"/></svg></span><span>情绪地图</span>
+        </div>
+      </div>
+
+      <div class="side-group">
+        <div class="side-title">音源</div>
+        <div class="side-item" data-view="cloud">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18h9.5a3.2 3.2 0 0 0 .3-6.3 5.4 5.4 0 0 0-10.4 1.3A3 3 0 0 0 7.5 18z"/></svg></span><span>飞牛云</span>
+          <span class="si-dot" id="dotCloud"></span>
+        </div>
+        <div class="side-item" data-view="local">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg></span><span>本地音乐</span>
+        </div>
+        <div class="side-item" data-view="settings">
+          <span class="si-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span><span>设置</span>
+        </div>
+      </div>
+
+      <div class="side-footer">
+        <div class="tip">支持 WebDAV 直连飞牛 NAS</div>
+      </div>
+    </aside>
+
+    <!-- 主内容 -->
+    <main class="main" id="main">
+      <!-- 推荐视图 -->
+      <section class="view" id="view-home">
+        <div class="banner">
+          <div class="banner-text">
+            <h1>飞牛云音乐库</h1>
+            <p>直接读取你 NAS 上的无损音乐，无需下载、即点即播</p>
+            <button class="primary-btn" id="btnGoSettings">配置飞牛云音源</button>
+          </div>
+          <div class="banner-art">♫</div>
+        </div>
+
+        <div class="section-head">
+          <h2>快速开始</h2>
+        </div>
+        <div class="cards">
+          <div class="card" data-view="cloud">
+            <div class="card-cover cloud">☁</div>
+            <div class="card-meta"><div class="card-title">飞牛云音源</div><div class="card-sub" id="cloudSub">未连接</div></div>
+          </div>
+          <div class="card" data-view="local">
+            <div class="card-cover local">▤</div>
+            <div class="card-meta"><div class="card-title">本地文件夹</div><div class="card-sub" id="localSub">未添加</div></div>
+          </div>
+          <div class="card" data-view="settings">
+            <div class="card-cover set">⚙</div>
+            <div class="card-meta"><div class="card-title">音源设置</div><div class="card-sub">添加或管理</div></div>
+          </div>
+        </div>
+
+        <div id="homeRecommend"></div>
+
+        <div class="section-head">
+          <h2>最近播放</h2>
+        </div>
+        <div class="song-list" id="homeRecent">
+          <div class="empty">还没有播放记录</div>
+        </div>
+      </section>
+
+      <!-- 全部歌曲 / 我喜欢 / 最近播放 -->
+      <section class="view hidden" id="view-list">
+        <div class="list-head">
+          <div class="lh-txt">
+            <div class="lh-kicker" id="listKicker">LIBRARY</div>
+            <h1 id="listTitle">全部歌曲</h1>
+            <div class="list-meta" id="listMeta">共 0 首</div>
+            <div class="local-bar hidden" id="localBar"></div>
+          </div>
+          <div class="list-actions">
+            <button class="ghost-btn hidden" id="btnPickLocal">选择文件夹</button>
+            <button class="primary-btn" id="btnPlayAll">播放全部</button>
+            <button class="ghost-btn" id="btnRefreshList">重新扫描</button>
+          </div>
+        </div>
+        <div class="song-list" id="songList"></div>
+      </section>
+
+      <!-- 设置 -->
+      <section class="view hidden" id="view-settings">
+        <div class="list-head set-head">
+          <div class="lh-txt">
+            <div class="lh-kicker">PREFERENCES</div>
+            <h1>设置</h1>
+            <div class="list-meta">音源、曲库分析、外观与播放行为都在这里</div>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <h3>飞牛云（WebDAV）</h3>
+          <p class="hint">在飞牛 NAS 打开「WebDAV 服务」，填入局域网地址。默认端口 http 为 5005、https 为 5006（以飞牛实际配置为准）。</p>
+          <div class="form">
+            <label>名称<input id="edName" type="text" placeholder="我的飞牛NAS" /></label>
+            <label>WebDAV 地址<input id="edUrl" type="text" placeholder="http://192.168.1.100:5005" /></label>
+            <label>音乐目录<input id="edPath" type="text" placeholder="/music  留空表示根目录" /></label>
+            <label>用户名<input id="edUser" type="text" placeholder="NAS 账号" /></label>
+            <label>密码<input id="edPass" type="password" placeholder="NAS 密码" /></label>
+          </div>
+          <div class="form-actions">
+            <button class="primary-btn" id="btnSaveServer">保存并连接</button>
+            <button class="ghost-btn" id="btnTestServer">测试连接</button>
+            <span class="form-msg" id="serverMsg"></span>
+          </div>
+          <div class="saved-servers" id="savedServers"></div>
+        </div>
+
+        <div class="setting-block">
+          <h3>服务端（fnmusic-server）</h3>
+          <p class="hint">音频由 fnmusic-server 直读本地盘提供，比 WebDAV 代理快一档，也不再经过这台电脑。地址形如 http://192.168.1.10:8787；填了内网 IP 会优先走局域网，拖动进度更跟手。</p>
+          <div class="form">
+            <label>服务端地址<input id="svcUrl" type="text" placeholder="http://192.168.1.10:8787" /></label>
+            <label>用户名<input id="svcUser" type="text" placeholder="服务端账号" /></label>
+            <label>密码<input id="svcPass" type="password" placeholder="服务端密码" /></label>
+            <label>内网地址（可选）<input id="svcLan" type="text" placeholder="192.168.1.10" /></label>
+          </div>
+          <div class="form-actions">
+            <button class="primary-btn" id="btnSvcLogin">登录并启用</button>
+            <button class="ghost-btn" id="btnSvcLogout">断开</button>
+            <span class="form-msg" id="svcMsg">未连接</span>
+          </div>
+          <div class="form-actions">
+            <button class="ghost-btn" id="btnSvcSync">从服务端同步曲库</button>
+            <span class="form-msg" id="svcSyncMsg"></span>
+          </div>
+        </div>
+
+        <div class="setting-block" id="smartBlock">
+          <h3>智能功能（无缝接歌 / 自动刮削）</h3>
+          <p class="hint">曲库分析会读每首歌的前 90 秒，算出 BPM、调性与响度，用来给「无缝接歌」挑旋律接近的下一首。每首约 3~5 秒，可随时暂停，下次接着做。</p>
+          <div class="form-actions">
+            <button class="primary-btn" id="btnAnalyze">开始分析曲库</button>
+            <button class="ghost-btn" id="btnAnalyzeStop">暂停</button>
+            <span class="form-msg" id="analyzeMsg">未开始</span>
+          </div>
+          <p class="hint">自动刮削需要在飞牛 NAS 上跑 music-tag-web 容器，地址与账号写在 %APPDATA%\fn-music\scrape.json。歌名错乱时会自动改用声纹识别。</p>
+          <div class="form-actions">
+            <button class="ghost-btn" id="btnScrapeProbe">测试刮削服务</button>
+            <span class="form-msg" id="scrapeMsg"></span>
+          </div>
+        </div>
+        <div class="setting-block">
+          <h3>本地文件夹</h3>
+          <div class="form-actions">
+            <button class="ghost-btn" id="btnAddFolder">添加文件夹</button>
+            <span class="form-msg" id="folderMsg"></span>
+          </div>
+          <div class="saved-servers" id="savedFolders"></div>
+        </div>
+
+        <div class="setting-block">
+          <h3>风格配色</h3>
+          <p class="hint">选择界面主色调，按钮、进度条、横幅与高亮会一起变化，不再固定为绿色。</p>
+          <div class="theme-grid" id="themeGrid"></div>
+        </div>
+
+        <div class="setting-block">
+          <h3>歌词</h3>
+          <p class="hint">优先读取歌曲同目录的同名 .lrc 与本地音频内嵌歌词；找不到时自动在线匹配（QQ 音乐 / 网易云），匹配结果会缓存到本地。播放时点封面或播放条「歌词」按钮即可查看。</p>
+          <div class="opt-row">
+            <span class="opt-label">在线匹配歌词</span>
+            <button class="switch" id="swLyricOnline" role="switch" aria-checked="true"><i></i></button>
+          </div>
+          <div class="opt-row">
+            <span class="opt-label">歌词高亮</span>
+            <div class="dot-row" id="lyricColorRow"></div>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <h3>启动与托盘</h3>
+          <p class="hint">关闭窗口后是否继续在后台播放、是否开机自动启动。</p>
+          <div id="trayPanel"></div>
+        </div>
+
+        <div class="setting-block">
+          <h3>关于</h3>
+          <p class="hint">飞牛音乐 1.0 · Tauri + Rust 客户端 · 支持 mp3 / flac / wav / m4a / ape 等格式，音频直连 NAS，无需转码落盘。</p>
+        </div>
+      </section>
+
+      <!-- 播客 -->
+      <section class="view hidden" id="view-podcast"></section>
+
+      <!-- 网络电台 -->
+      <section class="view hidden" id="view-radio"></section>
+
+      <!-- 在线搜索（音源插件） -->
+      <section class="view hidden" id="view-online"></section>
+
+      <!-- 情绪地图 -->
+      <section class="view hidden" id="view-mood"></section>
+    </main>
+
+    <!-- 歌词面板（覆盖主内容区） -->
+    <section class="lyric-panel hidden" id="lyricPanel">
+      <div class="lp-left">
+        <div class="lp-cover" id="lpCover"><span>♪</span></div>
+        <div class="lp-title" id="lpTitle">未在播放</div>
+        <div class="lp-artist" id="lpArtist">选择一首歌曲开始</div>
+      </div>
+      <div class="lp-right">
+        <div class="lp-head">
+          <span class="lp-h">歌词</span>
+          <span class="lp-src" id="lpSrc"></span>
+          <button class="mini-btn" id="btnLyricReload" title="重新匹配歌词">重新匹配</button>
+          <button class="mini-btn" id="btnLyricClose">收起</button>
+        </div>
+        <div class="lp-scroll" id="lpScroll">
+          <div class="lp-empty">暂无歌词</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 底部播放条 -->
+  <footer class="player">
+    <div class="now-playing">
+      <div class="cover" id="cover"><span>♪</span></div>
+      <div class="np-meta">
+        <div class="np-line">
+          <div class="np-title" id="npTitle">未在播放</div>
+          <button class="heart-btn" id="btnFav" title="喜欢"></button>
+          <button class="ctrl mini" id="btnDlyric" title="桌面歌词"></button>
+          <button class="ctrl mini" id="btnGapless" title="无缝切歌"></button>
+        </div>
+        <div class="np-artist" id="npArtist">选择一首歌曲开始</div>
+      </div>
+    </div>
+
+    <div class="player-center">
+      <div class="controls">
+        <button class="ctrl" id="btnPrev" title="上一首"></button>
+        <button class="ctrl play" id="btnPlay" title="播放/暂停"></button>
+        <button class="ctrl" id="btnNext" title="下一首"></button>
+      </div>
+      <div class="progress-row">
+        <span class="time" id="curTime">00:00</span>
+        <div class="progress" id="progress">
+          <div class="progress-bg"></div>
+          <div class="progress-fill" id="progressFill"></div>
+          <div class="progress-thumb" id="progressThumb"></div>
+        </div>
+        <span class="time" id="totalTime">00:00</span>
+      </div>
+    </div>
+
+    <div class="player-right">
+      <button class="ctrl small" id="btnLyric" title="歌词（Ctrl+L）"></button>
+      <button class="ctrl small" id="btnMode" title="播放模式"></button>
+      <button class="ctrl small" id="btnMute" title="静音"></button>
+      <div class="volume" id="volume">
+        <div class="volume-bg"></div>
+        <div class="volume-fill" id="volumeFill"></div>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast"></div>
+</div>
+<script src="device.js"></script>
+<script src="ui-state.js"></script>
+<script src="bridge.js"></script>
+<script src="pinyin-dict.js"></script>
+<script src="search.js"></script>
+<script src="search-online.js"></script>
+<script src="tray-settings.js"></script>
+<script src="podcast.js"></script>
+<script src="radio.js"></script>
+<script src="recommend.js"></script>
+<script src="renderer.js"></script>
+  <script src="library.js"></script>
+  <script src="extras.js"></script>
+  <script src="account.js"></script>
+  <script src="appearance.js"></script>
+</body>
+</html>

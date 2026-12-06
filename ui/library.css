@@ -1,0 +1,877 @@
+/* ================= 飞牛音乐 · 曲库增强样式（1-6 项） =================
+   覆盖：数据库曲库 / 歌单 / 标签编辑 / 整理归档 / 去重清理 / 全屏播放页
+   说明：仅在 library.js 动态生成的节点上生效，不改动既有界面风格变量。
+==================================================================== */
+
+:root {
+  --lib-accent: var(--accent, #1ed760);
+  --lib-accent-d: var(--accent-d, var(--lib-accent));
+  --lib-line: rgba(255, 255, 255, 0.08);
+  --lib-text: rgba(255, 255, 255, 0.92);
+  --lib-sub: rgba(255, 255, 255, 0.55);
+}
+
+/* ---------------- 侧栏歌单 ---------------- */
+.pl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 8px;
+}
+.pl-add {
+  width: 20px;
+  height: 20px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 6px;
+  border: 1px solid var(--lib-line);
+  color: var(--lib-sub);
+  cursor: pointer;
+  font-size: 15px;
+  background: transparent;
+  transition: all 0.15s;
+}
+.pl-add:hover {
+  color: var(--lib-accent);
+  border-color: var(--lib-accent);
+}
+.pl-empty {
+  padding: 6px 16px 4px;
+  font-size: 12px;
+  color: var(--lib-sub);
+}
+.pl-ico {
+  width: 14px;
+  text-align: center;
+  opacity: 0.8;
+}
+
+/* ---------------- 歌曲行增强 ---------------- */
+.song-row {
+  cursor: pointer;
+}
+.s-art {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.22);
+  font-size: 15px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.s-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.s-art.has-art {
+  background: transparent;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* ---------------- 排行榜 ---------------- */
+.rank-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px 8px 10px;
+}
+.rank-tab {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--lib-line);
+  background: transparent;
+  color: var(--lib-sub);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.rank-tab:hover {
+  color: var(--lib-text);
+}
+.rank-tab.on {
+  color: #fff;
+  border-color: transparent;
+  background: var(--lib-accent);
+}
+.rank-no {
+  width: 26px;
+  flex: 0 0 26px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--lib-sub);
+}
+.rank-no.medal.m1 {
+  color: #f5c451;
+}
+.rank-no.medal.m2 {
+  color: #cfd6de;
+}
+.rank-no.medal.m3 {
+  color: #d08a52;
+}
+.rank-count {
+  flex: 0 0 64px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--lib-sub);
+}
+.song-row .s-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.song-row:hover .s-ops {
+  opacity: 1;
+}
+.row-act {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--lib-sub);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0;
+}
+.row-act:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--lib-text);
+}
+.song-row .s-dur.fmt {
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+
+/* ---------------- 右键菜单 ---------------- */
+.ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 178px;
+  padding: 6px;
+  border-radius: 10px;
+  background: #202124;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+  color: var(--lib-text);
+  animation: ctxIn 0.11s ease-out;
+}
+@keyframes ctxIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.ctx-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-item:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.ctx-item.danger {
+  color: #ff6b6b;
+}
+.ctx-sub {
+  font-size: 11px;
+  color: var(--lib-sub);
+  padding: 6px 10px 2px;
+}
+.ctx-sep {
+  height: 1px;
+  margin: 5px 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* 歌曲信息：左键右值的两栏列表 */
+.si-list { display: flex; flex-direction: column; gap: 2px; }
+.si-row {
+  display: flex;
+  gap: 14px;
+  padding: 7px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.si-row:last-child { border-bottom: none; }
+.si-k { flex: 0 0 74px; color: var(--lib-sub); }
+.si-v { flex: 1 1 auto; min-width: 0; word-break: break-all; color: var(--lib-text); }
+
+/* ---------------- 弹窗 ---------------- */
+.lib-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: maskIn 0.14s ease-out;
+}
+@keyframes maskIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lib-modal {
+  width: 420px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+  background: #1e1f22;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  color: var(--lib-text);
+}
+.lib-modal.wide {
+  width: 720px;
+}
+.lib-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 14px;
+  font-weight: 600;
+}
+.lib-modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lib-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px 16px;
+}
+.lib-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lib-sub);
+  cursor: pointer;
+  font-size: 15px;
+}
+.lib-close:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.lib-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lib-field label {
+  width: 64px;
+  flex: 0 0 64px;
+  font-size: 12.5px;
+  color: var(--lib-sub);
+}
+.lib-field input,
+.lib-modal-body select {
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--lib-text);
+  font-size: 13px;
+  outline: none;
+  font-family: inherit;
+}
+.lib-field input:focus,
+.lib-modal-body select:focus {
+  border-color: var(--lib-accent);
+}
+.lib-hint {
+  font-size: 12px;
+  color: var(--lib-sub);
+  line-height: 1.6;
+}
+.lib-btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--lib-text);
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.lib-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.lib-btn.primary {
+  background: var(--lib-accent);
+  border-color: var(--lib-accent);
+  color: #08110b;
+  font-weight: 600;
+}
+.lib-btn.primary:hover {
+  filter: brightness(1.08);
+}
+.lib-btn.danger {
+  color: #ff7a7a;
+  border-color: rgba(255, 122, 122, 0.4);
+}
+.lib-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 歌单选择列表 */
+.pl-pick {
+  max-height: 300px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pl-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+  font-size: 13px;
+}
+.pl-pick-row:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.pl-pick-row .cnt {
+  font-size: 11px;
+  color: var(--lib-sub);
+}
+.pl-pick-row .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 右侧「加入」小胶囊：让"点这一行=加入"这件事一眼能看出来 */
+.pl-pick-row .add {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #6ee7a8;
+  background: rgba(45, 212, 122, 0.16);
+  border: 1px solid rgba(45, 212, 122, 0.35);
+}
+.pl-pick-row:hover .add { background: rgba(45, 212, 122, 0.28); color: #052e17; }
+
+/* ---------------- 设置页扩展区块 ---------------- */
+/* ---------------- 「本地音乐」页的已添加文件夹 ---------------- */
+/* 「选择文件夹」按钮在页头操作行（#btnPickLocal），这里只列已有文件夹 */
+/* 「本地音乐」页：已添加文件夹那一行摆在标题列里，和右侧按钮同一水平带 */
+.local-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  max-width: 430px;
+}
+.local-bar .lb-info {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--lib-sub);
+}
+.local-bar .lb-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.local-bar .lb-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--lib-line);
+}
+.local-bar .lb-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--lib-text, #e8eef2);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.lib-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lib-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.lib-stat {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--lib-line);
+}
+.lib-stat b {
+  display: block;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--lib-accent);
+  line-height: 1.5;
+}
+.lib-stat span {
+  font-size: 11.5px;
+  color: var(--lib-sub);
+}
+.lib-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow: auto;
+}
+.lib-dupe-group {
+  border: 1px solid var(--lib-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.lib-dupe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 12.5px;
+}
+.lib-dupe-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  font-size: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  color: var(--lib-sub);
+}
+.lib-dupe-item .p {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.lib-dupe-item .sz {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.lib-plan-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.lib-plan-row .from,
+.lib-plan-row .to {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lib-plan-row .to {
+  color: var(--lib-accent);
+}
+.lib-empty-tip {
+  padding: 12px 0;
+  font-size: 12.5px;
+  color: var(--lib-sub);
+}
+
+/* ---------------- 全屏播放页（左封面 + 右歌词） ---------------- */
+.fs-view {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  background: #15161a;
+  color: #fff;
+  overflow: hidden;
+  animation: fsIn 0.22s ease-out;
+  --fs-bg: none;
+}
+/* 封面放大模糊 + 压暗做动态背景（和参考实现同一套做法） */
+.fs-view::before {
+  content: '';
+  position: absolute;
+  inset: -10%;
+  background-image: var(--fs-bg);
+  background-size: cover;
+  background-position: center;
+  filter: blur(64px) brightness(0.5) saturate(1.3);
+  transform: scale(1.18);
+  z-index: 0;
+  pointer-events: none;
+}
+.fs-view::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 120% at 50% 38%, rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.58));
+  z-index: 1;
+  pointer-events: none;
+}
+.fs-head,
+.fs-main,
+.fs-bar {
+  position: relative;
+  z-index: 2;
+}
+@keyframes fsIn {
+  from { opacity: 0; transform: scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+.fs-view.hidden {
+  display: none;
+}
+.fs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 22px;
+  flex: 0 0 auto;
+}
+.fs-head-title {
+  font-size: 13px;
+  color: var(--lib-sub);
+  letter-spacing: 1px;
+}
+.fs-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--lib-text);
+  cursor: pointer;
+  font-size: 15px;
+}
+.fs-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.fs-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 420px) minmax(0, 560px);
+  justify-content: center;
+  align-items: center;
+  column-gap: clamp(48px, 6.5vw, 100px);
+  padding: 0 44px;
+}
+.fs-left {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+}
+.fs-cover {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 18px 42px -10px rgba(0, 0, 0, 0.55);
+}
+.fs-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.fs-cover.has-art .note {
+  display: none;
+}
+.fs-cover::after {
+  display: none;
+}
+.fs-cover .note {
+  font-size: 62px;
+  color: rgba(255, 255, 255, 0.55);
+  z-index: 1;
+}
+.fs-cover.spin {
+  animation: none;
+}
+.fs-meta {
+  text-align: left;
+  max-width: 100%;
+  margin-top: 24px;
+}
+.fs-title {
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fs-artist {
+  margin-top: 5px;
+  font-size: 15.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.65);
+}
+.fs-right {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.fs-lyric {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 42% 0;
+  mask-image: linear-gradient(180deg, transparent, #000 16%, #000 84%, transparent);
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 16%, #000 84%, transparent);
+  scrollbar-width: none;
+}
+.fs-lyric::-webkit-scrollbar {
+  display: none;
+}
+.fs-line {
+  padding: 11px 0;
+  font-size: 19px;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.4);
+  transition: color 0.22s, font-size 0.22s, transform 0.22s;
+  cursor: default;
+}
+.fs-line.clickable {
+  cursor: pointer;
+}
+.fs-line:hover {
+  color: rgba(255, 255, 255, 0.72);
+}
+.fs-line.active {
+  color: #fff;
+  font-size: 29px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-shadow: 0 2px 18px rgba(255, 255, 255, 0.22);
+  transform: none;
+}
+.fs-line-empty {
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 14px;
+  padding: 20px 0;
+}
+.fs-bar {
+  flex: 0 0 auto;
+  padding: 8px 48px 26px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.28));
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+.fs-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.58);
+  font-variant-numeric: tabular-nums;
+}
+.fs-progress {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  position: relative;
+  cursor: pointer;
+}
+.fs-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: 999px;
+  background: #fff;
+}
+.fs-ctrls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  margin-top: 12px;
+}
+.fs-ctrl {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--lib-text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fs-ctrl svg {
+  width: 18px;
+  height: 18px;
+}
+.fs-ctrl:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.fs-ctrl.play {
+  width: 58px;
+  height: 58px;
+  background: var(--lib-accent);
+  border-color: var(--lib-accent);
+  color: #08110b;
+}
+.fs-ctrl.play svg {
+  width: 24px;
+  height: 24px;
+}
+.fs-fallback {
+  font-size: 12px;
+  color: var(--lib-sub);
+  text-align: center;
+  margin-top: 10px;
+}
+
+/* 歌词时间轴手动校准：− / 当前值 / + */
+.fs-off {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.fs-off-lab {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.4);
+  margin-right: 2px;
+}
+.fs-off-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.fs-off-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+.fs-off-btn:active {
+  transform: scale(0.94);
+}
+.fs-off-val {
+  min-width: 58px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.fs-off-val.on {
+  color: var(--lib-accent);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.07);
+}
+.fs-off-val:hover {
+  color: #fff;
+}
+
+/* 入口按钮（播放条封面旁） */
+.np-meta .fs-enter {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .fs-main {
+    grid-template-columns: 1fr;
+    gap: 14px;
+    padding: 0 22px 8px;
+    align-content: center;
+  }
+  .fs-cover {
+    width: min(180px, 42vw);
+  }
+  .fs-lyric {
+    padding: 18% 0;
+  }
+  .fs-bar {
+    padding: 8px 22px 20px;
+  }
+}
+
+/* ---------- 行内操作按钮与入口补丁 ---------- */
+.song-row { position: relative; }
+.song-row .s-ops {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 6px 4px 20px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(18,18,20,0) 0%, rgba(18,18,20,0.94) 22%);
+}
+.row-act { display: flex; align-items: center; justify-content: center; }
+.row-act svg { width: 13px; height: 13px; display: block; }
+.side-title.pl-head { display: flex; align-items: center; justify-content: space-between; }
+.pl-add { cursor: pointer; }
+#btnFs { display: inline-flex; align-items: center; justify-content: center; }
+#btnFs svg { width: 16px; height: 16px; display: block; }

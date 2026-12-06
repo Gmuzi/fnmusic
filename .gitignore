@@ -1,0 +1,36 @@
+# Rust / Tauri 编译产物
+src-tauri/target/
+target/
+src-tauri/gen/apple/build/
+src-tauri/gen/android/
+*.pdb
+*.rlib
+
+# 编译日志与历史备份（只留本地）
+build.log
+build.err
+full.log
+src-tauri/src-backup-*/
+
+# 本机临时文件
+*.log
+*.tmp
+Thumbs.db
+.DS_Store
+
+# 与代码无关的本地笔记
+给Marvis的留言-豆包.md
+
+# 前端依赖（本项目 ui 是纯静态，无构建步骤，留着以防将来加）
+node_modules/
+
+# 运行期产物与本地数据（不对外）
+*.db
+*.db.bak*
+*.exe
+*.zip
+cover-cache/
+songs.json
+
+# 本地环境变量（模板见 .env.example）
+.env

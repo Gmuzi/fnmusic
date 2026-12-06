@@ -1,0 +1,872 @@
+// FnMusic 服务端：唯一数据源（用户 / 曲库索引 / 歌单 / 收藏 / 播放进度 / 听歌次数）
+// 客户端（Windows 桌面端、PWA）只做展示与播放，不持有独立数据库。
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::sync::Mutex;
+
+pub struct Store {
+    pub db: Mutex<Connection>,
+    /// 库文件路径，一次性收敛前做 VACUUM INTO 备份要用
+    pub path: String,
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS users (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL UNIQUE,
+  salt       TEXT NOT NULL,
+  hash       TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tokens (
+  token      TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  last_seen  INTEGER NOT NULL DEFAULT 0
+);
+
+-- 曲库索引：由桌面端扫描 NAS 后推送（服务端不重复扫盘，单一扫描逻辑）
+CREATE TABLE IF NOT EXISTS songs (
+  id         TEXT PRIMARY KEY,
+  title      TEXT NOT NULL DEFAULT '',
+  artist     TEXT NOT NULL DEFAULT '',
+  album      TEXT NOT NULL DEFAULT '',
+  ext        TEXT NOT NULL DEFAULT '',
+  size       INTEGER NOT NULL DEFAULT 0,
+  folder     TEXT NOT NULL DEFAULT '',
+  url        TEXT NOT NULL DEFAULT '',
+  dur        REAL NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_songs_artist ON songs(artist);
+CREATE INDEX IF NOT EXISTS idx_songs_album  ON songs(album);
+
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id    INTEGER NOT NULL,
+  song_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, song_id)
+);
+
+CREATE TABLE IF NOT EXISTS playlists (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS playlist_songs (
+  playlist_id INTEGER NOT NULL,
+  song_id     TEXT NOT NULL,
+  pos         INTEGER NOT NULL DEFAULT 0,
+  added_at    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (playlist_id, song_id)
+);
+
+-- 播放进度：多端冲突以 at（毫秒时间戳）较新者为准
+CREATE TABLE IF NOT EXISTS progress (
+  user_id  INTEGER NOT NULL,
+  song_id  TEXT NOT NULL,
+  pos_ms   INTEGER NOT NULL DEFAULT 0,
+  at       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, song_id)
+);
+
+-- 听歌次数：song + day + device 三元组，同键取最大值，跨设备再求和
+-- title / artist 是冗余兜底：曲目被移出曲库后，统计页还能显示「《x》某人 · 已不在曲库」
+CREATE TABLE IF NOT EXISTS play_counts (
+  song_id   TEXT NOT NULL,
+  day       TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '',
+  cnt       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (song_id, day, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+  id       TEXT PRIMARY KEY,
+  user_id  INTEGER NOT NULL,
+  name     TEXT NOT NULL DEFAULT '',
+  last_seen INTEGER NOT NULL DEFAULT 0
+);
+
+-- 界面偏好（主题/歌词配色/音质…）：一个用户一份 JSON，多端以此为准
+CREATE TABLE IF NOT EXISTS prefs (
+  user_id INTEGER PRIMARY KEY,
+  json    TEXT NOT NULL DEFAULT '{}',
+  at      INTEGER NOT NULL DEFAULT 0
+);
+
+-- 听歌统计的秒数明细（今日/近7天/累计、最常听歌手/歌）。
+-- 注意：这里和 play_counts 是两回事 —— play_counts 记「次数」，这张表记「时长」。
+-- 以前时长只活在本机 localStorage，启动一清就永久丢，所以必须有一份在服务端。
+CREATE TABLE IF NOT EXISTS stats_blob (
+  user_id INTEGER PRIMARY KEY,
+  json    TEXT NOT NULL DEFAULT '{}',
+  at      INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn hex(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push_str(&format!("{:02x}", x));
+    }
+    s
+}
+
+fn rand_hex(n: usize) -> String {
+    use rand::RngCore;
+    let mut buf = vec![0u8; n];
+    rand::thread_rng().fill_bytes(&mut buf);
+    hex(&buf)
+}
+
+fn hash_pw(pw: &str, salt_hex: &str) -> String {
+    let salt = hex_to_bytes(salt_hex);
+    let mut out = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pw.as_bytes(), &salt, 60_000, &mut out);
+    hex(&out)
+}
+
+fn hex_to_bytes(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len() / 2);
+    let mut i = 0;
+    while i + 1 < b.len() {
+        let hi = (b[i] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (b[i + 1] as char).to_digit(16).unwrap_or(0) as u8;
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    out
+}
+
+impl Store {
+    pub fn open(path: &str) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SCHEMA)?;
+        // 增量迁移：老库的 play_counts 没有 title/artist，补上（不影响已有行，值为空串）
+        let has_title: bool = conn
+            .prepare("SELECT COUNT(*) FROM pragma_table_info('play_counts') WHERE name='title'")
+            .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has_title {
+            let _ = conn.execute("ALTER TABLE play_counts ADD COLUMN title TEXT NOT NULL DEFAULT ''", []);
+            let _ = conn.execute("ALTER TABLE play_counts ADD COLUMN artist TEXT NOT NULL DEFAULT ''", []);
+        }
+        Ok(Store { db: Mutex::new(conn), path: path.to_string() })
+    }
+
+    /// 把在线音源的历史 id（kw_MUSIC_xxx / tx_xxx）改写成 online:<源>:<id>，
+    /// 与本地 md5 id 彻底分开；只动 play_counts，且幂等（改过一次就不会再命中）。
+    /// 迁移前把整库备份一份到 <db>.bak-onlineid，出问题能退。
+    pub fn migrate_online_ids(&self, db_path: &str) -> usize {
+        let (a, b): (i64, i64) = {
+            let c = self.db.lock().unwrap();
+            let a: i64 = c
+                .query_row("SELECT COUNT(*) FROM play_counts WHERE song_id LIKE 'kw\\_MUSIC\\_%' ESCAPE '\\'", [], |r| r.get(0))
+                .unwrap_or(0);
+            let b: i64 = c
+                .query_row("SELECT COUNT(*) FROM play_counts WHERE song_id LIKE 'tx\\_%' ESCAPE '\\' AND song_id NOT LIKE 'online:%'", [], |r| r.get(0))
+                .unwrap_or(0);
+            (a, b)
+        };
+        let total = (a + b) as usize;
+        if total == 0 {
+            return 0;
+        }
+        // 备份（WAL 模式下用 VACUUM INTO 才拿得到一致快照；失败就跳过备份但继续）
+        let bak = format!("{}.bak-onlineid", db_path);
+        if !std::path::Path::new(&bak).exists() {
+            let c = self.db.lock().unwrap();
+            let _ = c.execute(&format!("VACUUM INTO '{}'", bak.replace('\'', "''")), []);
+        }
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "UPDATE play_counts SET song_id='online:kw:' || substr(song_id, 10)
+             WHERE song_id LIKE 'kw\\_MUSIC\\_%' ESCAPE '\\'",
+            [],
+        );
+        let _ = c.execute(
+            "UPDATE play_counts SET song_id='online:tx:' || substr(song_id, 4)
+             WHERE song_id LIKE 'tx\\_%' ESCAPE '\\' AND song_id NOT LIKE 'online:%'",
+            [],
+        );
+        total
+    }
+
+    /// 对账：play_counts 里找不到对应 songs 行的 id 有几个（扫描后必须不增长）
+    pub fn orphan_count(&self) -> i64 {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT COUNT(DISTINCT p.song_id) FROM play_counts p
+             LEFT JOIN songs s ON s.id = p.song_id WHERE s.id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    }
+
+    /* ---------------- 账号 ---------------- */
+
+    pub fn user_count(&self) -> i64 {
+        let c = self.db.lock().unwrap();
+        c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    pub fn user_create(&self, name: &str, pw: &str) -> Result<i64, String> {
+        if name.trim().len() < 2 || pw.len() < 6 {
+            return Err("用户名至少 2 个字符，密码至少 6 位".into());
+        }
+        let salt = rand_hex(16);
+        let hash = hash_pw(pw, &salt);
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "INSERT INTO users(name,salt,hash,created_at) VALUES(?,?,?,?)",
+            params![name.trim(), salt, hash, now_ms()],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                "用户名已存在".to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// 只查用户是否存在（登录失败时区分「用户名不存在」与「密码不对」，仅用于日志）
+    pub fn user_exists(&self, name: &str) -> Option<bool> {
+        let c = self.db.lock().unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(1) FROM users WHERE name=?",
+                params![name.trim()],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Some(n > 0)
+    }
+
+    pub fn user_auth(&self, name: &str, pw: &str) -> Option<i64> {
+        let c = self.db.lock().unwrap();
+        let row: Option<(i64, String, String)> = c
+            .query_row("SELECT id,salt,hash FROM users WHERE name=?", params![name.trim()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()
+            .ok()?;
+        let (id, salt, hash) = row?;
+        if hash_pw(pw, &salt) == hash {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn token_issue(&self, uid: i64) -> String {
+        let tok = rand_hex(24);
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO tokens(token,user_id,created_at,last_seen) VALUES(?,?,?,?)",
+            params![tok, uid, now_ms(), now_ms()],
+        );
+        tok
+    }
+
+    pub fn token_user(&self, tok: &str) -> Option<i64> {
+        let c = self.db.lock().unwrap();
+        let uid: Option<i64> = c
+            .query_row("SELECT user_id FROM tokens WHERE token=?", params![tok], |r| r.get(0))
+            .optional()
+            .ok()?;
+        if uid.is_some() {
+            let _ = c.execute("UPDATE tokens SET last_seen=? WHERE token=?", params![now_ms(), tok]);
+        }
+        uid
+    }
+
+    /* ---------------- 曲库索引 ---------------- */
+
+    pub fn songs_sync(&self, songs: &[Value]) -> usize {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction().unwrap();
+        let mut n = 0;
+        {
+            let mut st = tx
+                .prepare(
+                    "INSERT INTO songs(id,title,artist,album,ext,size,folder,url,dur,updated_at)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       title=excluded.title, artist=excluded.artist, album=excluded.album,
+                       ext=excluded.ext, size=excluded.size, folder=excluded.folder,
+                       url=excluded.url, dur=excluded.dur, updated_at=excluded.updated_at",
+                )
+                .unwrap();
+            let at = now_ms();
+            for s in songs {
+                let g = |k: &str| s.get(k).cloned().unwrap_or(Value::Null);
+                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if id.is_empty() {
+                    continue;
+                }
+                let dur = s.get("dur").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let _ = st.execute(params![
+                    id,
+                    g("title").as_str().unwrap_or(""),
+                    g("artist").as_str().unwrap_or(""),
+                    g("album").as_str().unwrap_or(""),
+                    g("ext").as_str().unwrap_or(""),
+                    s.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+                    g("folder").as_str().unwrap_or(""),
+                    g("url").as_str().unwrap_or(""),
+                    dur,
+                    at
+                ]);
+                n += 1;
+            }
+        }
+        tx.commit().ok();
+        n
+    }
+
+    pub fn songs_count(&self) -> i64 {
+        let c = self.db.lock().unwrap();
+        c.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    pub fn songs_all(&self, q: Option<String>, limit: i64) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let like = format!("%{}%", q.unwrap_or_default());
+        let mut st = c
+            .prepare(
+                "SELECT id,title,artist,album,ext,size,folder,url,dur FROM songs
+                 WHERE (?1='%%' OR title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1)
+                 ORDER BY artist, album, title LIMIT ?2",
+            )
+            .unwrap();
+        let rows = st
+            .query_map(params![like, limit], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "artist": r.get::<_, String>(2)?,
+                    "album": r.get::<_, String>(3)?,
+                    "ext": r.get::<_, String>(4)?,
+                    "size": r.get::<_, i64>(5)?,
+                    "folder": r.get::<_, String>(6)?,
+                    "url": r.get::<_, String>(7)?,
+                    "dur": r.get::<_, f64>(8)?,
+                }))
+            })
+            .unwrap();
+        rows.filter_map(|x| x.ok()).collect()
+    }
+
+    pub fn song_get(&self, id: &str) -> Option<(String, String)> {
+        let c = self.db.lock().unwrap();
+        c.query_row("SELECT url,ext FROM songs WHERE id=?", params![id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .optional()
+        .ok()?
+    }
+
+    /* ---------------- 收藏 / 歌单 ---------------- */
+
+    pub fn fav_set(&self, uid: i64, song: &str, on: bool) {
+        let c = self.db.lock().unwrap();
+        if on {
+            let _ = c.execute(
+                "INSERT OR IGNORE INTO favorites(user_id,song_id,created_at) VALUES(?,?,?)",
+                params![uid, song, now_ms()],
+            );
+        } else {
+            let _ = c.execute("DELETE FROM favorites WHERE user_id=? AND song_id=?", params![uid, song]);
+        }
+    }
+
+    pub fn fav_all(&self, uid: i64) -> Vec<String> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare("SELECT song_id FROM favorites WHERE user_id=? ORDER BY created_at DESC")
+            .unwrap();
+        st.query_map(params![uid], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(|x| x.ok())
+            .collect()
+    }
+
+    pub fn playlist_create(&self, uid: i64, name: &str) -> i64 {
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO playlists(user_id,name,created_at,updated_at) VALUES(?,?,?,?)",
+            params![uid, name, now_ms(), now_ms()],
+        );
+        c.last_insert_rowid()
+    }
+
+    pub fn playlist_add(&self, uid: i64, pid: i64, song: &str, pos: i64) -> bool {
+        let c = self.db.lock().unwrap();
+        let own: Option<i64> = c
+            .query_row("SELECT user_id FROM playlists WHERE id=?", params![pid], |r| r.get(0))
+            .optional()
+            .unwrap_or(None);
+        if own != Some(uid) {
+            return false;
+        }
+        let _ = c.execute(
+            "INSERT OR REPLACE INTO playlist_songs(playlist_id,song_id,pos,added_at) VALUES(?,?,?,?)",
+            params![pid, song, pos, now_ms()],
+        );
+        let _ = c.execute("UPDATE playlists SET updated_at=? WHERE id=?", params![now_ms(), pid]);
+        true
+    }
+
+    fn owns_playlist(c: &Connection, uid: i64, pid: i64) -> bool {
+        let own: Option<i64> = c
+            .query_row("SELECT user_id FROM playlists WHERE id=?", params![pid], |r| r.get(0))
+            .optional()
+            .unwrap_or(None);
+        own == Some(uid)
+    }
+
+    pub fn playlist_rename(&self, uid: i64, pid: i64, name: &str) -> bool {
+        let c = self.db.lock().unwrap();
+        if !Self::owns_playlist(&c, uid, pid) {
+            return false;
+        }
+        let _ = c.execute(
+            "UPDATE playlists SET name=?, updated_at=? WHERE id=?",
+            params![name, now_ms(), pid],
+        );
+        true
+    }
+
+    pub fn playlist_remove_song(&self, uid: i64, pid: i64, song: &str) -> bool {
+        let c = self.db.lock().unwrap();
+        if !Self::owns_playlist(&c, uid, pid) {
+            return false;
+        }
+        let _ = c.execute(
+            "DELETE FROM playlist_songs WHERE playlist_id=? AND song_id=?",
+            params![pid, song],
+        );
+        let _ = c.execute("UPDATE playlists SET updated_at=? WHERE id=?", params![now_ms(), pid]);
+        true
+    }
+
+    pub fn playlist_delete(&self, uid: i64, pid: i64) -> bool {
+        let c = self.db.lock().unwrap();
+        if !Self::owns_playlist(&c, uid, pid) {
+            return false;
+        }
+        let _ = c.execute("DELETE FROM playlist_songs WHERE playlist_id=?", params![pid]);
+        let _ = c.execute("DELETE FROM playlists WHERE id=?", params![pid]);
+        true
+    }
+
+    /// 一次性写入整张歌单顺序（桌面端「同步歌单」用）：先清空再按顺序插入
+    pub fn playlist_replace(&self, uid: i64, pid: i64, songs: &[String]) -> bool {
+        let mut c = self.db.lock().unwrap();
+        if !Self::owns_playlist(&c, uid, pid) {
+            return false;
+        }
+        let tx = c.transaction().unwrap();
+        let _ = tx.execute("DELETE FROM playlist_songs WHERE playlist_id=?", params![pid]);
+        {
+            let mut st = tx
+                .prepare("INSERT OR REPLACE INTO playlist_songs(playlist_id,song_id,pos,added_at) VALUES(?,?,?,?)")
+                .unwrap();
+            for (i, s) in songs.iter().enumerate() {
+                if s.trim().is_empty() {
+                    continue;
+                }
+                let _ = st.execute(params![pid, s, i as i64, now_ms()]);
+            }
+        }
+        let _ = tx.execute("UPDATE playlists SET updated_at=? WHERE id=?", params![now_ms(), pid]);
+        tx.commit().ok();
+        true
+    }
+
+    /// 按名称找歌单（客户端本地 id 与服务端 id 不必相同，靠名字对齐）
+    pub fn playlist_find_by_name(&self, uid: i64, name: &str) -> Option<i64> {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT id FROM playlists WHERE user_id=? AND name=? ORDER BY id LIMIT 1",
+            params![uid, name],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None)
+    }
+
+    pub fn playlists_all(&self, uid: i64) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare("SELECT id,name,updated_at FROM playlists WHERE user_id=? ORDER BY id")
+            .unwrap();
+        let heads: Vec<(i64, String, i64)> = st
+            .query_map(params![uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .filter_map(|x| x.ok())
+            .collect();
+        let mut out = Vec::new();
+        for (id, name, at) in heads {
+            let mut s2 = c
+                .prepare("SELECT song_id FROM playlist_songs WHERE playlist_id=? ORDER BY pos,added_at")
+                .unwrap();
+            let songs: Vec<String> = s2
+                .query_map(params![id], |r| r.get::<_, String>(0))
+                .unwrap()
+                .filter_map(|x| x.ok())
+                .collect();
+            out.push(json!({"id": id, "name": name, "updatedAt": at, "songs": songs}));
+        }
+        out
+    }
+
+    /* ---------------- 播放进度 ---------------- */
+
+    pub fn progress_put(&self, uid: i64, song: &str, pos: i64, at: i64) -> bool {
+        let c = self.db.lock().unwrap();
+        let cur: Option<(i64, i64)> = c
+            .query_row(
+                "SELECT pos_ms,at FROM progress WHERE user_id=? AND song_id=?",
+                params![uid, song],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap_or(None);
+        // 时间戳较新者胜；相等则以刚提交的为准
+        if let Some((_, cat)) = cur {
+            if at < cat {
+                return false;
+            }
+        }
+        let _ = c.execute(
+            "INSERT INTO progress(user_id,song_id,pos_ms,at) VALUES(?,?,?,?)
+             ON CONFLICT(user_id,song_id) DO UPDATE SET pos_ms=excluded.pos_ms, at=excluded.at",
+            params![uid, song, pos, at],
+        );
+        true
+    }
+
+    pub fn progress_all(&self, uid: i64, since: i64) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare("SELECT song_id,pos_ms,at FROM progress WHERE user_id=? AND at>=? ORDER BY at DESC")
+            .unwrap();
+        st.query_map(params![uid, since], |r| {
+            Ok(json!({
+                "song_id": r.get::<_, String>(0)?,
+                "pos_ms": r.get::<_, i64>(1)?,
+                "at": r.get::<_, i64>(2)?,
+            }))
+        })
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .collect()
+    }
+
+    /// 清空该用户的播放进度（= 清空最近播放），各端刷新后自然同步
+    pub fn progress_clear(&self, uid: i64) -> usize {
+        let c = self.db.lock().unwrap();
+        c.execute("DELETE FROM progress WHERE user_id=?", params![uid]).unwrap_or(0)
+    }
+
+    /* ---------------- 界面偏好 ---------------- */
+
+    /// 读该用户的界面偏好：返回 (JSON 文本, 更新时间)
+    pub fn prefs_get(&self, uid: i64) -> (String, i64) {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT json, at FROM prefs WHERE user_id=?",
+            params![uid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap_or_else(|_| ("{}".to_string(), 0))
+    }
+
+    /// 合并写入：顶层键覆盖，at 取新的时间戳。返回 (最终 JSON, at)
+    pub fn prefs_put(&self, uid: i64, patch: &Value, at: i64) -> (String, i64) {
+        let (old, old_at) = self.prefs_get(uid);
+        let mut base: Value = serde_json::from_str(&old).unwrap_or_else(|_| json!({}));
+        if !base.is_object() {
+            base = json!({});
+        }
+        if let (Some(dst), Some(src)) = (base.as_object_mut(), patch.as_object()) {
+            for (k, v) in src {
+                if v.is_null() {
+                    dst.remove(k);
+                } else {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let at = at.max(old_at);
+        let text = base.to_string();
+        {
+            let c = self.db.lock().unwrap();
+            let _ = c.execute(
+                "INSERT INTO prefs(user_id,json,at) VALUES(?,?,?)
+                 ON CONFLICT(user_id) DO UPDATE SET json=excluded.json, at=excluded.at",
+                params![uid, text.clone(), at],
+            );
+        }
+        (text, at)
+    }
+
+    /* ---------------- 听歌统计（秒数） ---------------- */
+
+    /// 读该用户的统计明细：返回 (JSON 文本, 更新时间)。没有就空对象。
+    pub fn stats_blob_get(&self, uid: i64) -> (String, i64) {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT json, at FROM stats_blob WHERE user_id=?",
+            params![uid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap_or_else(|_| ("{}".to_string(), 0))
+    }
+
+    /// 写入统计明细。合并策略在客户端做（同键取大），服务端只负责存最新一份，
+    /// 免得两端各存一份再算差集。返回写入后的 JSON。
+    pub fn stats_blob_set(&self, uid: i64, text: &str, at: i64) -> (String, i64) {
+        let at = at.max(now_ms());
+        let text = text.to_string();
+        {
+            let c = self.db.lock().unwrap();
+            let _ = c.execute(
+                "INSERT INTO stats_blob(user_id,json,at) VALUES(?,?,?)
+                 ON CONFLICT(user_id) DO UPDATE SET json=excluded.json, at=excluded.at",
+                params![uid, text.clone(), at],
+            );
+        }
+        (text, at)
+    }
+
+    /* ---------------- 听歌次数 ---------------- */
+
+    /// 次数写入：同键取 MAX（幂等）。
+    ///
+    /// 曾经加过 "authoritative 覆盖写" 想修掉历史虚高，但那是错的：客户端本地 `acct` 只是
+    /// 服务端的**旧快照**，覆盖只会把服务端更完整的值（如 desktop 802）降回去。
+    /// 正确做法是保留 MAX，让 `acct` 通过同步自动追平服务端现值，虚高由一次性清理解决。
+    pub fn counts_put(&self, rows: &[Value]) -> usize {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction().unwrap();
+        let mut n = 0;
+        {
+            let mut st = tx
+                .prepare(
+                    "INSERT INTO play_counts(song_id,day,device_id,cnt,title,artist) VALUES(?,?,?,?,?,?)
+                     ON CONFLICT(song_id,day,device_id) DO UPDATE SET
+                       cnt=MAX(cnt,excluded.cnt),
+                       -- 老行没有名字，新上报带上来了就补，已有值不被空串覆盖
+                       title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE title END,
+                       artist=CASE WHEN excluded.artist<>'' THEN excluded.artist ELSE artist END",
+                )
+                .unwrap();
+            for r in rows {
+                let song = r.get("song_id").and_then(|v| v.as_str()).unwrap_or("");
+                if song.is_empty() {
+                    continue;
+                }
+                let _ = st.execute(params![
+                    song,
+                    r.get("day").and_then(|v| v.as_str()).unwrap_or(""),
+                    r.get("device").and_then(|v| v.as_str()).unwrap_or(""),
+                    r.get("cnt").and_then(|v| v.as_i64()).unwrap_or(0),
+                    r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    r.get("artist").and_then(|v| v.as_str()).unwrap_or("")
+                ]);
+                n += 1;
+            }
+        }
+        tx.commit().ok();
+        n
+    }
+
+    /// 统计总览：按 song_id 汇总总次数，曲库能对上就用曲库的名字，对不上用上报时存的冗余名字，
+    /// 都没有就标记 missing，界面显示「已不在曲库」。
+    pub fn stats(&self, limit: i64, from: &str, to: &str) -> Value {
+        let (items, total): (Vec<Value>, i64) = {
+            let c = self.db.lock().unwrap();
+            // from/to 传空串表示不限；用哨兵比拼 SQL 安全，也不会多一份预编译语句
+            let mut st = match c.prepare(
+                "SELECT p.song_id, SUM(p.cnt) AS t,
+                        COALESCE(s.title,''), COALESCE(s.artist,''),
+                        COALESCE(MAX(NULLIF(p.title,'')),''), COALESCE(MAX(NULLIF(p.artist,'')),''),
+                        (s.id IS NULL) AS miss
+                 FROM play_counts p LEFT JOIN songs s ON s.id = p.song_id
+                 WHERE (?1 = '' OR p.day >= ?1) AND (?2 = '' OR p.day <= ?2)
+                 GROUP BY p.song_id
+                 ORDER BY t DESC, p.song_id ASC
+                 LIMIT ?3",
+            ) {
+                Ok(s) => s,
+                Err(_) => return json!({"ok": true, "items": [], "total": 0}),
+            };
+            let items: Vec<Value> = st
+                .query_map(params![from, to, limit], |r| {
+                    let s_title: String = r.get(2)?;
+                    let s_artist: String = r.get(3)?;
+                    let p_title: String = r.get(4)?;
+                    let p_artist: String = r.get(5)?;
+                    let miss: i64 = r.get(6)?;
+                    Ok(json!({
+                        "song_id": r.get::<_, String>(0)?,
+                        "plays": r.get::<_, i64>(1)?,
+                        "title": if s_title.is_empty() { p_title } else { s_title },
+                        "artist": if s_artist.is_empty() { p_artist } else { s_artist },
+                        "in_library": miss == 0,
+                    }))
+                })
+                .map(|x| x.filter_map(|y| y.ok()).collect())
+                .unwrap_or_default();
+            // 区间内总次数：和 items 同一套 where，否则「共 N 次」会和排行榜对不上
+            let total: i64 = c
+                .query_row(
+                    "SELECT COALESCE(SUM(cnt),0) FROM play_counts
+                     WHERE (?1 = '' OR day >= ?1) AND (?2 = '' OR day <= ?2)",
+                    params![from, to],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            (items, total)
+        };
+        // 锁已放开：orphan_count() 要再拿同一把 Mutex（std::sync::Mutex 不可重入，重入会死锁）
+        json!({"ok": true, "total": total, "orphans": self.orphan_count(), "items": items})
+    }
+
+    /// 按天汇总次数（>= from_day），前端柱状图用；补零在 handler 里做
+    pub fn plays_by_day(&self, from_day: &str) -> Vec<(String, i64)> {
+        let c = self.db.lock().unwrap();
+        let mut st = match c.prepare(
+            "SELECT day, SUM(cnt) FROM play_counts WHERE day >= ?1 GROUP BY day ORDER BY day ASC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        st.query_map(params![from_day], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map(|x| x.filter_map(|y| y.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    /// 某天某设备的逐曲次数（网页端刷新后恢复 todayCnt，避免被 MAX 吃掉）
+    pub fn plays_on_day(&self, day: &str, device: &str) -> Vec<(String, i64)> {
+        let c = self.db.lock().unwrap();
+        let mut st = match c.prepare("SELECT song_id, cnt FROM play_counts WHERE day=?1 AND device_id=?2") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        st.query_map(params![day, device], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map(|x| x.filter_map(|y| y.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    /// 区间内「估算时长」（秒）：Σ 每次播放 × 该曲时长。只在没有真实秒数（stats_blob）时兜底。
+    pub fn est_seconds(&self, from: &str, to: &str) -> f64 {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT COALESCE(SUM(p.cnt * s.dur),0) FROM play_counts p
+             JOIN songs s ON s.id = p.song_id
+             WHERE s.dur > 0 AND (?1 = '' OR p.day >= ?1) AND (?2 = '' OR p.day <= ?2)",
+            params![from, to],
+            |r| r.get::<_, f64>(0),
+        )
+        .unwrap_or(0.0)
+    }
+
+    /// 一次性收敛：先整库备份，再只删网页端自报行 `web-*`。
+    ///
+    /// **不要动 `desktop`**：那才是唯一接近真实的历史（网页端那批 `web-*` 里大量是从它继承来的
+    /// 副本，`web-f3tce9=114` 这种整块丢弃即可）。`desktop` 因为早期双路径计次有小幅虚高
+    /// （实测约 7%），但量级正确，且它是历史唯一来源——删了本地 `acct` 只是更早的快照，补不回来。
+    ///
+    /// 返回 (备份路径, 删除行数)。
+    pub fn counts_reset_remote(&self) -> (String, usize) {
+        let bak = format!("{}.bak-before-webpurge", self.path);
+        let c = self.db.lock().unwrap();
+        // VACUUM INTO 要求目标文件不存在，重复调用时先删旧的（只删我们自己生成的备份）
+        if std::path::Path::new(&bak).exists() {
+            let _ = std::fs::remove_file(&bak);
+        }
+        match c.execute("VACUUM INTO ?1", [&bak]) {
+            Ok(_) => eprintln!("[counts] 已备份到 {}", bak),
+            Err(e) => eprintln!("[counts] 备份失败（继续执行，请自行确认）: {}", e),
+        }
+        match c.execute("DELETE FROM play_counts WHERE device_id LIKE 'web-%'", []) {
+            Ok(n) => (bak, n),
+            Err(e) => {
+                eprintln!("[counts] 清理失败: {}", e);
+                (bak, 0)
+            }
+        }
+    }
+
+    pub fn counts_all(&self, limit: i64) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare(
+                "SELECT song_id,day,device_id,cnt,title,artist FROM play_counts
+                 ORDER BY day DESC LIMIT ?",
+            )
+            .unwrap();
+        st.query_map(params![limit], |r| {
+            Ok(json!({
+                "song_id": r.get::<_, String>(0)?,
+                "day": r.get::<_, String>(1)?,
+                "device": r.get::<_, String>(2)?,
+                "cnt": r.get::<_, i64>(3)?,
+                "title": r.get::<_, String>(4)?,
+                "artist": r.get::<_, String>(5)?,
+            }))
+        })
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .collect()
+    }
+
+    /* ---------------- 全量快照 ---------------- */
+
+    pub fn snapshot(&self, uid: i64, since: i64, with_songs: bool) -> Value {
+        let songs = if with_songs { self.songs_all(None, 100000) } else { Vec::new() };
+        json!({
+          "ok": true,
+          "server_ts": now_ms(),
+          "songs": songs,
+          "favorites": self.fav_all(uid),
+          "playlists": self.playlists_all(uid),
+          "progress": self.progress_all(uid, since),
+          "counts": self.counts_all(200000),
+        })
+    }
+
+    pub fn device_touch(&self, device: &str, uid: i64, name: &str) {
+        if device.is_empty() {
+            return;
+        }
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO devices(id,user_id,name,last_seen) VALUES(?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen, name=excluded.name",
+            params![device, uid, name, now_ms()],
+        );
+    }
+}

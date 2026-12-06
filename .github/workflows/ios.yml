@@ -1,0 +1,153 @@
+name: iOS 未签名 ipa
+
+# 云端 macOS 编译，产出未签名 .ipa。
+# 没有 Mac 也能用：下载产物后，在 Windows 用 Sideloadly 配自己的 Apple ID 签名装机。
+# 触发方式：Actions 页面手动 Run workflow，或打一个 ios-* 的 tag。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "ios-*"
+
+jobs:
+  build-ios:
+    # macos-14（arm64）在私有库上被拒（configuration not supported），
+    # macos-13 已进入退役、排队极慢，改用 x86_64 的 macos-15-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: 安装 Rust + iOS 目标
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: 缓存 Rust 依赖
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: 安装 Node 与 Tauri CLI（用预编译包，比 cargo install 快十倍）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install -g @tauri-apps/cli@^2 && tauri --version
+
+      - name: 生成 iOS 工程
+        working-directory: src-tauri
+        run: |
+          set -e
+          # --ci 在部分版本里没有，退化成非交互模式
+          tauri ios init --ci || tauri ios init < /dev/null
+          echo "--- 生成的工程 ---"
+          ls -la gen/apple || true
+
+      - name: 写入 iOS 权限（后台播放 / 局域网 / 自签证书放行 / 允许 http 音频）
+        run: |
+          set -e
+          PLIST=$(find src-tauri/gen/apple -maxdepth 3 -name Info.plist | head -1)
+          if [ -z "$PLIST" ]; then echo "找不到 Info.plist"; find src-tauri/gen/apple -maxdepth 3 -type f | head -50; exit 1; fi
+          echo "Info.plist: $PLIST"
+          PB=/usr/libexec/PlistBuddy
+
+          # 后台播放：切到后台、锁屏都不断
+          $PB -c "Delete :UIBackgroundModes" "$PLIST" 2>/dev/null || true
+          $PB -c "Add :UIBackgroundModes array" "$PLIST"
+          $PB -c "Add :UIBackgroundModes:0 string audio" "$PLIST"
+
+          # 局域网访问飞牛 NAS 的授权说明
+          $PB -c "Add :NSLocalNetworkUsageDescription string 需要访问局域网内的飞牛 NAS 才能播放与同步歌单" "$PLIST" 2>/dev/null \
+            || $PB -c "Set :NSLocalNetworkUsageDescription 需要访问局域网内的飞牛 NAS 才能播放与同步歌单" "$PLIST"
+
+          # NAS 是自签证书 + 内网 IP，ATS 必须放行
+          $PB -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+          $PB -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null \
+            || $PB -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
+          $PB -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST" 2>/dev/null \
+            || $PB -c "Set :NSAppTransportSecurity:NSAllowsLocalNetworking true" "$PLIST"
+
+          plutil -p "$PLIST"
+
+      - name: 关掉工程里的代码签名要求（顺带挂系统框架）
+        run: |
+          set -e
+          PROJ=$(find src-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -1)
+          [ -n "$PROJ" ] || { echo "没有 xcodeproj"; exit 1; }
+          PBX="$PROJ/project.pbxproj"
+          echo "patch $PBX"
+          /usr/bin/python3 - "$PBX" <<'PY'
+          import re, sys
+          p = sys.argv[1]
+          s = open(p).read()
+          # 自动签名改成手动，并清空 DEVELOPMENT_TEAM：没有开发者团队也能编
+          s = s.replace('CODE_SIGN_STYLE = Automatic;', 'CODE_SIGN_STYLE = Manual;')
+          s = re.sub(r'DEVELOPMENT_TEAM = [^;]*;', 'DEVELOPMENT_TEAM = "";', s)
+          if 'CODE_SIGNING_ALLOWED = NO;' not in s:
+              s = s.replace('buildSettings = {',
+                            'buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;')
+
+          # 静态库（libapp.a）不会把 Rust 里的 #[link(framework)] 传给 Xcode，
+          # cpal/媒体控制要用的系统框架必须自己挂上，否则链接报 AudioComponent… 找不到
+          if 'OTHER_LDFLAGS' in s:
+              print('注意：工程里已有 OTHER_LDFLAGS，追加可能被覆盖')
+          else:
+              s = s.replace(
+                  'buildSettings = {',
+                  'buildSettings = {\n\t\t\t\tOTHER_LDFLAGS = "-framework AudioToolbox -framework MediaPlayer -framework AVFoundation -framework CoreAudio -framework CoreFoundation -framework SystemConfiguration";')
+          open(p, 'w').write(s)
+          print('签名要求已关闭')
+          PY
+
+      - name: 编译（不签名）
+        working-directory: src-tauri
+        run: |
+          set -e
+          # 不能用裸 xcodebuild：Tauri 生成的工程里有个 Run Script 阶段会调
+          # `tauri ios xcode-script`，它依赖 `tauri ios build` 起的 cli-options 服务。
+          # 所以直接让 CLI 驱动编译，再用环境变量把代码签名关掉。
+          export CI=true
+          export CODE_SIGNING_ALLOWED=NO
+          export CODE_SIGNING_REQUIRED=NO
+          export CODE_SIGN_IDENTITY=""
+          set +e
+          tauri ios build --ci -t aarch64 2>&1 | tail -n 300
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "tauri ios build 退出码=$rc"
+          # 没有开发者团队时，归档后的“导出 ipa”这一步必然失败（No Team Found in Archive），
+          # 但 .app 已经编好了，直接去各候选目录里捞
+          APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" -type d -name "FnMusic.app" -path "*iphoneos*" 2>/dev/null | head -1)
+          [ -z "$APP" ] && APP=$(find gen/apple -type d -name "FnMusic.app" 2>/dev/null | head -1)
+          [ -z "$APP" ] && APP=$(find /Users/runner/work -type d -name "FnMusic.app" -path "*iphoneos*" 2>/dev/null | head -1)
+          if [ -z "$APP" ]; then
+            echo "没有产出 .app，说明编译真的失败了"
+            find gen/apple -maxdepth 4 -type d | head -40
+            exit 1
+          fi
+          echo "APP=$APP"
+          echo "APP_PATH=$APP" >> "$GITHUB_ENV"
+
+      - name: 打包成 ipa
+        run: |
+          set -e
+          APP="$APP_PATH"
+          echo "App: $APP"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out && zip -qry FnMusic-unsigned.ipa Payload
+          ls -lh FnMusic-unsigned.ipa
+          shasum -a 256 FnMusic-unsigned.ipa
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: FnMusic-ios-unsigned
+          path: out/FnMusic-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dlyric",
+  "description": "桌面歌词窗口权限：拖动、关闭自身、监听主窗口推送的事件",
+  "windows": ["dlyric"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:event:default"
+  ]
+}

@@ -1,0 +1,33 @@
+# 飞牛 NAS 上跑的这份（Docker → docker-compose 页面新建项目，整段贴进去）
+#
+# 目录约定（2026-12-07 按 NAS 实际配置校对）：
+#   /path/to/fnmusic/data   ← 数据库（必须持久化）
+#   /path/to/fnmusic/web    ← 网页 7 文件（容器内 /web，改 UI 不用重建镜像）
+#   /path/to/music                     ← 音乐目录（只读挂载；音乐在 vol3，不在 vol2）
+#
+# 对外 8787 建议由同网络的 Caddy/Nginx 反代提供 TLS（本 compose 只管服务端本身），
+# 所以这里默认不发布端口；要直连就把 ports 那段注释打开。
+services:
+  fnmusic:
+    # 优先用加速地址；改回 ghcr.io 时注意 compose up 前要 docker tag 同名
+    image: ghcr.1ms.run/gmuzi/fnmusic/server:latest
+    container_name: fnmusic
+    restart: unless-stopped
+    # ports:
+    #   - "8787:8787"
+    environment:
+      TZ: Asia/Shanghai
+      RUST_LOG: info
+      FNM_PORT: "8787"
+      # 数据库落在 /data 卷里，容器重建不丢账号和歌单
+      FNM_DB: /data/fnmusic-server.db
+      # 本地读盘模式：音源就是挂进来的 music 目录，不走 WebDAV
+      FNM_MEDIA: /music
+      # 第一个账号建好后保持 0；要加人时临时改 1
+      FNM_OPEN_REGISTER: "0"
+      # 网页界面目录（默认也是 /web，写出来更直观）
+      FNM_WEB: /web
+    volumes:
+      - /path/to/fnmusic/data:/data
+      - /path/to/music:/music:ro
+      - /path/to/fnmusic/web:/web

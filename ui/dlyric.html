@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>桌面歌词</title>
+<link rel="stylesheet" href="dlyric.css" />
+</head>
+<body>
+  <div class="dl-wrap" id="dlWrap">
+    <div class="dl-grip" id="dlGrip" title="按住拖动窗口（也可按住歌词区域拖动）">•••</div>
+    <div class="dl-tools">
+      <button class="dl-btn" id="dlPin" title="置顶">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.6h6l-.7 5.2 3.2 3.1H6.5l3.2-3.1z"/><path d="M12 12.9V20"/></svg>
+      </button>
+      <button class="dl-btn" id="dlLock" title="锁定位置（锁定后不能拖动）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="10.4" width="14.8" height="9" rx="2.2"/><path d="M8.4 10.4V8a3.6 3.6 0 0 1 7.2 0v2.4"/></svg>
+      </button>
+      <button class="dl-btn" id="dlClose" title="关闭桌面歌词">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.6 6.6l10.8 10.8M17.4 6.6L6.6 17.4"/></svg>
+      </button>
+    </div>
+    <div class="dl-meta" id="dlMeta"></div>
+    <div class="dl-line" id="dlCur"><span class="dl-empty">桌面歌词已就绪，播放一首歌试试</span></div>    <div class="dl-next" id="dlNext"></div>
+  </div>
+  <script src="dlyric.js"></script>
+</body>
+</html>

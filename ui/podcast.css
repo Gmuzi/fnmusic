@@ -1,0 +1,217 @@
+/* =========================================================================
+ * 第 8 项样式：播客视图
+ * 只用 CSS 变量，八主题自适应；圆角 8–12px，行高 44px 起
+ * ========================================================================= */
+
+.pod-wrap { display: flex; flex-direction: column; gap: 14px; height: 100%; }
+
+/* ---- 顶部 ---- */
+.pod-head { display: flex; flex-direction: column; gap: 10px; }
+.pod-title { font-size: 20px; font-weight: 700; color: var(--text); }
+
+.pod-form { display: flex; gap: 10px; }
+.pod-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  transition: border-color .16s, box-shadow .16s;
+}
+.pod-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .12); }
+.pod-input::placeholder { color: var(--text-3); }
+
+.pod-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  transition: background .16s, opacity .16s;
+}
+.pod-btn:hover { background: var(--accent-d); }
+.pod-btn svg { width: 15px; height: 15px; }
+.pod-btn:disabled, .pod-btn.busy { opacity: .55; cursor: default; }
+
+.pod-btn.ghost {
+  color: var(--accent-d);
+  background: var(--accent-l);
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.pod-btn.ghost:hover { background: rgba(var(--accent-rgb), .18); }
+
+/* ---- 主体两栏 ---- */
+.pod-body { flex: 1 1 auto; min-height: 0; display: flex; gap: 14px; }
+
+.pod-side {
+  flex: 0 0 208px;
+  overflow-y: auto;
+  padding-right: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pod-side-empty { font-size: 12px; color: var(--text-3); padding: 10px 4px; }
+
+.pod-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.pod-item:hover { background: var(--hover); }
+.pod-item.on { background: var(--accent-l); }
+.pod-item.on .pod-name { color: var(--accent-d); font-weight: 600; }
+
+.pod-cover {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+}
+.pod-cover img { width: 100%; height: 100%; object-fit: cover; }
+.pod-cover svg { width: 16px; height: 16px; }
+
+.pod-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 18px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pod-del {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity .15s, color .15s, background .15s;
+}
+.pod-del svg { width: 14px; height: 14px; }
+.pod-item:hover .pod-del { opacity: 1; }
+.pod-del:hover { color: var(--text); background: rgba(0, 0, 0, .06); }
+
+/* ---- 右侧剧集 ---- */
+.pod-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+
+.pod-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.pod-hero-cover {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+}
+.pod-hero-cover img { width: 100%; height: 100%; object-fit: cover; }
+.pod-hero-cover svg { width: 22px; height: 22px; }
+.pod-hero-meta { flex: 1 1 auto; min-width: 0; }
+.pod-hero-title { font-size: 16px; font-weight: 700; color: var(--text); }
+.pod-hero-sub { font-size: 12px; color: var(--text-3); margin-top: 3px; }
+
+.pod-list { flex: 1 1 auto; overflow-y: auto; }
+
+.pod-ep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.pod-ep:hover { background: var(--hover); }
+.pod-ep-play {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+  opacity: .85;
+}
+.pod-ep-play svg { width: 12px; height: 12px; }
+.pod-ep-main { flex: 1 1 auto; min-width: 0; }
+.pod-ep-title {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pod-ep-sub { font-size: 12px; color: var(--text-3); line-height: 16px; }
+
+/* ---- 空态 / 错误 ---- */
+.pod-empty {
+  padding: 26px 12px;
+  font-size: 13px;
+  color: var(--text-3);
+  text-align: center;
+}
+.pod-empty.big { padding-top: 60px; }
+.pod-empty-ico {
+  width: 46px;
+  height: 46px;
+  margin: 0 auto 12px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+}
+.pod-empty-ico svg { width: 20px; height: 20px; }
+.pod-empty-t { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.pod-empty-d { font-size: 12px; color: var(--text-3); line-height: 18px; }
+
+.pod-foot { font-size: 12px; color: var(--text-3); padding-top: 2px; }

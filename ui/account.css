@@ -1,0 +1,240 @@
+/* ============ 账号登录与云端歌单 ============ */
+
+.acct-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(18, 20, 24, 0.55);
+  backdrop-filter: blur(6px);
+}
+.acct-mask.hidden { display: none; }
+
+.acct-card {
+  width: 340px;
+  padding: 26px 26px 18px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
+  text-align: center;
+  animation: acctIn 0.18s ease-out;
+}
+@keyframes acctIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+.acct-logo {
+  width: 42px; height: 42px; line-height: 42px;
+  margin: 0 auto 12px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 20px;
+}
+.acct-h { font-size: 17px; font-weight: 600; letter-spacing: 0.3px; }
+.acct-sub {
+  font-size: 12px; color: var(--text-3);
+  margin: 6px 0 16px; line-height: 1.6;
+}
+
+.acct-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 3px;
+  margin-bottom: 14px;
+  background: var(--hover);
+  border-radius: 9px;
+}
+.acct-tabs button {
+  flex: 1; height: 30px;
+  border: 0; border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.acct-tabs button.on {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.acct-input {
+  width: 100%;
+  height: 40px;
+  margin-bottom: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.acct-input:focus { border-color: var(--accent); background: var(--panel); }
+
+.acct-rem {
+  display: flex; align-items: center; gap: 7px;
+  margin: 2px 0 14px;
+  font-size: 11.5px; color: var(--text-3);
+  text-align: left;
+  cursor: pointer;
+}
+.acct-rem input { accent-color: var(--accent); }
+
+.acct-go {
+  width: 100%;
+  height: 42px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  letter-spacing: 0.5px;
+}
+.acct-go:hover { background: var(--accent-d); }
+.acct-go:disabled { opacity: 0.6; cursor: default; }
+
+.acct-msg {
+  min-height: 18px;
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--accent-d);
+  line-height: 1.5;
+  word-break: break-all;
+}
+.acct-msg.bad { color: #e5484d; }
+
+.acct-later {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.acct-later button {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.acct-later button:hover { color: var(--text-2); background: var(--hover); }
+
+/* 标题栏头像 */
+.acct-avatar {
+  width: 26px; height: 26px;
+  margin: 0 8px 0 2px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.acct-avatar.hidden { display: none; }
+.acct-avatar:hover { background: var(--accent-d); }
+/* 未登录态：空心圆 + 人像图标，明确表示"点这里登录" */
+.acct-avatar.off {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 0;
+}
+.acct-avatar.off:hover { background: var(--hover); color: var(--accent-d); border-color: var(--accent); }
+.acct-avatar svg { width: 16px; height: 16px; display: block; }
+
+.acct-menu {
+  position: fixed;
+  top: 46px;
+  right: 96px;
+  width: 236px;
+  padding: 12px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18);
+  z-index: 90;
+}
+.acct-menu.hidden { display: none; }
+.am-who { font-size: 12.5px; color: var(--text-2); margin-bottom: 4px; }
+.am-who b { color: var(--text); }
+.am-hint {
+  font-size: 11px; color: var(--text-3);
+  margin-bottom: 10px; padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.5;
+}
+.am-btn {
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.am-btn:hover { border-color: var(--accent); color: var(--accent-d); }
+
+/* 外观同步开关行 */
+.am-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.am-row em {
+  display: block;
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.am-sw {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--hover);
+  cursor: pointer;
+  position: relative;
+  transition: background 0.16s, border-color 0.16s;
+}
+.am-sw i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 0.16s;
+}
+.am-sw.on { background: var(--accent); border-color: var(--accent); }
+.am-sw.on i { transform: translateX(16px); }

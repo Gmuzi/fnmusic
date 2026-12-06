@@ -1,0 +1,274 @@
+/* ==========================================================================
+   mobile.css — 手机 / 窄屏适配（iOS 优先，同时兼容桌面窗口缩窄）
+   断点取 620px：iPhone 竖屏 375~430、安卓 360~430 命中；
+   桌面窄窗口（≥640）仍走原桌面布局，避免小屏笔记本被误判成手机。
+   ========================================================================== */
+
+@media (max-width: 620px) {
+  /* ---------- 基础 ---------- */
+  :root {
+    --m-tab-h: 56px;
+    --m-player-h: 62px;
+    --m-safe-b: env(safe-area-inset-bottom, 0px);
+    --m-safe-t: env(safe-area-inset-top, 0px);
+  }
+  html, body {
+    height: 100%;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+  }
+  .app {
+    height: 100vh;
+    height: 100dvh;
+    padding-top: var(--m-safe-t);
+  }
+  * { -webkit-tap-highlight-color: transparent; }
+
+  /* ---------- 顶栏 ---------- */
+  .titlebar {
+    height: 50px;
+    flex: 0 0 50px;
+    gap: 8px;
+    padding: 0 10px;
+    -webkit-app-region: no-drag;
+  }
+  .brand { width: auto; gap: 6px; }
+  .brand-logo { width: 24px; height: 24px; }
+  .brand-name { display: none; }
+  .winbtns { display: none; }
+  .titlebar-right { gap: 2px; }
+  .icon-btn { width: 34px; height: 34px; }
+  .searchbox { flex: 1; height: 34px; }
+  .searchbox input { font-size: 14px; }
+
+  /* ---------- 主体：单列 ---------- */
+  .body { display: block; overflow: hidden; }
+  .main {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 12px 12px calc(var(--m-tab-h) + var(--m-player-h) + var(--m-safe-b) + 18px);
+  }
+
+  /* ---------- 侧栏 → 底部 Tab ---------- */
+  .sidebar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: auto;
+    flex: none;
+    height: calc(var(--m-tab-h) + var(--m-safe-b));
+    padding: 0 4px var(--m-safe-b);
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .sidebar::-webkit-scrollbar { display: none; }
+  .side-group { display: contents; }
+  .side-title, .side-footer { display: none; }
+  .side-item {
+    position: relative;
+    flex: 0 0 auto;
+    min-width: 62px;
+    height: var(--m-tab-h);
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 0 6px;
+    border-radius: 10px;
+    font-size: 10px;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+  .side-item:hover { background: transparent; }
+  .side-item.active { background: transparent; color: var(--accent-d); font-weight: 600; }
+  .side-item.active .si-ico { color: var(--accent-d); }
+  .si-ico { width: auto; font-size: 15px; }
+  .si-ico svg { width: 19px; height: 19px; display: block; }
+  .si-badge {
+    position: absolute;
+    top: 2px;
+    right: 6px;
+    margin: 0;
+    font-size: 8.5px;
+    line-height: 12px;
+    padding: 0 3px;
+    min-width: 12px;
+    border-radius: 6px;
+  }
+  .si-dot { display: none; }
+
+  /* ---------- 播放条 ---------- */
+  .player {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--m-tab-h) + var(--m-safe-b));
+    z-index: 41;
+    height: var(--m-player-h);
+    flex: none;
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .now-playing { width: auto; flex: 1 1 46%; min-width: 0; gap: 8px; }
+  .cover { width: 40px; height: 40px; border-radius: 8px; }
+  .np-title { font-size: 12.5px; }
+  .np-artist { font-size: 10.5px; margin-top: 1px; }
+  #btnDlyric { display: none; }
+  .player-center { flex: 0 0 auto; gap: 0; }
+  .controls { gap: 10px; }
+  .ctrl { font-size: 17px; min-width: 34px; height: 34px; }
+  .ctrl.play { width: 40px; height: 40px; }
+  /* 手机上把进度条压成顶上一条细线：能看进度、能拖，不占高度 */
+  .progress-row {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 14px;
+    margin: 0;
+    padding: 0;
+    align-items: center;
+  }
+  .progress-row .time { display: none; }
+  .progress-row .progress {
+    height: 3px;
+    margin: 0 8px;
+    border-radius: 2px;
+    flex: 1;
+  }
+  .progress-row .progress-bg,
+  .progress-row .progress-fill { height: 3px; border-radius: 2px; }
+  .progress-row .progress-thumb { width: 10px; height: 10px; }
+  .player-right { flex: 0 0 auto; gap: 0; margin-left: 0; }
+  .player-right #volume, .player-right #btnMute { display: none; }
+  .ctrl.small { width: 32px; height: 34px; font-size: 15px; }
+
+  /* ---------- 推荐页 ---------- */
+  .banner {
+    height: auto;
+    min-height: 132px;
+    padding: 18px 18px;
+    border-radius: 14px;
+  }
+  .banner-text h1 { font-size: 19px; }
+  .banner-text p { font-size: 12px; margin-bottom: 12px; }
+  .banner-art { display: none; }
+  .section-head { margin: 18px 0 8px; }
+  .cards {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .card { min-width: 0; padding: 10px; }
+  /* 卡片数是奇数时，最后一张占满整行，避免半空一排 */
+  .cards > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+  /* ---------- 列表 ---------- */
+  /* appearance.css 里有 #view-list .list-head { align-items: flex-end }，这里要压回去 */
+  .list-head,
+  #view-list .list-head,
+  #view-list.is-rank .list-head {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 4px 0 10px;
+    text-align: left;
+  }
+  .list-head .lh-txt, #view-list .lh-txt { text-align: left; margin-left: 0; }
+  .list-head h1 { font-size: 18px; }
+  .list-actions { flex-wrap: wrap; gap: 8px; justify-content: flex-start; }
+  .list-actions .primary-btn, .list-actions .ghost-btn { height: 34px; padding: 0 14px; font-size: 12.5px; }
+  .song-row {
+    height: 52px;
+    gap: 8px;
+    padding: 0 4px;
+    border-radius: 10px;
+  }
+  .s-idx { width: 22px; flex: 0 0 22px; font-size: 11px; }
+  .s-title { font-size: 13.5px; }
+  .s-sub { font-size: 11px; }
+  .s-album, .s-tag { display: none; }
+  .s-dur { width: 40px; font-size: 11px; }
+  .song-row .s-ops { padding-left: 16px; }
+  .row-act { width: 26px; height: 26px; }
+
+  /* 分页条 */
+  .pg-bar, .pager { flex-wrap: wrap; gap: 6px 4px; font-size: 11.5px; }
+  .pg-nav { width: 100%; margin-left: 0; flex-wrap: wrap; gap: 4px; }
+  .pg-bar button, .pager button, .pg-btn, .pg-num {
+    white-space: nowrap;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 8px;
+  }
+
+  /* 推荐卡片：窄屏单列，避免歌名被截成“谁…” */
+  #homeRecommend .rec-list { grid-template-columns: 1fr; gap: 0; }
+  #homeRecommend .rec-item { height: 46px; }
+  #homeRecommend .rec-name { font-size: 13.5px; }
+
+  /* ---------- 设置 / 表单 ---------- */
+  .form, #view-settings .form, #view-settings .set-head + .setting-block .form {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .form input { height: 38px; font-size: 14px; }
+  .setting-block { padding: 14px; border-radius: 12px; }
+  .form-actions { flex-wrap: wrap; }
+  .saved-row { flex-wrap: wrap; gap: 4px 8px; }
+
+  /* ---------- 歌词面板：上下排布 ---------- */
+  .lyric-panel { flex-direction: column; }
+  .lp-left {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    text-align: left;
+  }
+  .lp-cover { width: 56px; height: 56px; flex: 0 0 56px; }
+  .lp-right { flex: 1; min-height: 0; }
+  .lp-head { padding: 8px 12px; }
+
+  /* ---------- 弹层 / 浮层不超出屏幕 ---------- */
+  .acct-menu { max-width: calc(100vw - 24px); }
+  .modal-card, .dialog, .pop { max-width: calc(100vw - 24px); }
+
+  /* ---------- 触摸设备：去掉 hover 副作用 ---------- */
+  .song-row:hover, .card:hover, .side-item:hover { background: inherit; transform: none; }
+}
+
+/* 极窄（iPhone SE 375 / 小屏 Android） */
+@media (max-width: 380px) {
+  .side-item { min-width: 56px; font-size: 9.5px; }
+  .ctrl { min-width: 30px; }
+  .now-playing { flex-basis: 42%; }
+}
+
+/* 横屏手机：把底部 Tab 换成更矮的条，避免挤压内容 */
+@media (max-width: 900px) and (max-height: 430px) and (orientation: landscape) {
+  :root { --m-tab-h: 46px; --m-player-h: 54px; }
+  .side-item { font-size: 9px; }
+  .cover { width: 34px; height: 34px; }
+}
+
+/* ============ 移动端隐藏桌面专有功能 ============ */
+html.is-mobile .winbtns,
+html.is-mobile #btnDlyric,
+html.is-mobile #btnMax,
+html.is-mobile #btnMin,
+html.is-mobile #btnClose { display: none !important; }
+html.is-mobile .titlebar { -webkit-app-region: no-drag; }

@@ -1,0 +1,115 @@
+/* =========================================================================
+ * 第 7 项样式：设置页「启动与托盘」面板
+ * 只用 CSS 变量，八个主题自动适配；无写死颜色、无 Emoji
+ * ========================================================================= */
+
+.tray-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.tray-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.tray-row:last-child { border-bottom: none; }
+
+.tray-ico {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-d);
+  background: var(--accent-l);
+}
+.tray-ico svg { width: 17px; height: 17px; }
+
+.tray-text { flex: 1 1 auto; min-width: 0; }
+.tray-name { font-size: 13px; font-weight: 600; color: var(--text); line-height: 20px; }
+.tray-desc { font-size: 12px; color: var(--text-3); line-height: 17px; margin-top: 2px; }
+
+.tray-row-readonly { background: transparent; }
+
+/* ---- 滑块开关：CSS 绘制，不用原生 checkbox ---- */
+.tray-switch {
+  flex: 0 0 auto;
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--line);
+  transition: background .18s ease;
+}
+.tray-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .18);
+  transition: transform .18s ease;
+}
+.tray-switch.on { background: var(--accent); }
+.tray-switch.on i { transform: translateX(18px); }
+.tray-switch:hover { box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .12); }
+.tray-switch.busy { opacity: .6; pointer-events: none; }
+/* ---- 桌面歌词：字号滑块 / 颜色选择 ---- */
+.tray-range {
+  flex: 0 0 auto;
+  width: 132px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.tray-color {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+.tray-color::-webkit-color-swatch-wrapper { padding: 2px; }
+.tray-color::-webkit-color-swatch { border: none; border-radius: 5px; }
+.tray-desc b { color: var(--text); font-weight: 600; }
+
+/* ---- 检查更新 ---- */
+.tray-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--accent-l);
+  color: var(--accent-d);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tray-btn:hover { filter: brightness(1.06); }
+.tray-btn.busy { opacity: .6; pointer-events: none; }
+.tray-input {
+  width: 100%;
+  margin-top: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.tray-input:focus { border-color: var(--accent); }

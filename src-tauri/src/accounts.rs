@@ -229,9 +229,40 @@ pub fn acct_save(name: String, pass: String, token: Option<String>, data: Value)
     let _ = (pass, token);
     let _ = name;
     if let Some(ui) = data.get("uiProfile") {
-        if !ui.is_null() {
+        if let Some(obj_in) = ui.as_object() {
+            // 只把「账号级外观」合进本机 ui：整块替换会把 ui.dlyric（桌面歌词的坐标、
+            // 开关、字号高亮透明度）一起冲掉 —— 那正是「点一下立即同步，歌词面板就复原」
+            // 的原因。样式合进 ui.dlyric，uiAt 只允许变大。
             let mut c = crate::cfg::read();
-            c.ui = ui.clone();
+            if !c.ui.is_object() {
+                c.ui = json!({});
+            }
+            let obj = c.ui.as_object_mut().unwrap();
+            for k in ["theme", "themeLight", "lyricColor", "lyricOnline", "gapless"] {
+                if let Some(v) = obj_in.get(k) {
+                    if !v.is_null() {
+                        obj.insert(k.to_string(), v.clone());
+                    }
+                }
+            }
+            if let Some(st) = obj_in.get("dlyricStyle").and_then(|x| x.as_object()) {
+                if !obj.get("dlyric").map(|d| d.is_object()).unwrap_or(false) {
+                    obj.insert("dlyric".to_string(), json!({}));
+                }
+                let dm = obj.get_mut("dlyric").and_then(|d| d.as_object_mut());
+                if let Some(dm) = dm {
+                    for (k, v) in st.iter() {
+                        if !v.is_null() {
+                            dm.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            let incoming = obj_in.get("at").and_then(|x| x.as_i64()).unwrap_or(0);
+            let cur = obj.get("uiAt").and_then(|x| x.as_i64()).unwrap_or(0);
+            if incoming > cur {
+                obj.insert("uiAt".to_string(), json!(incoming));
+            }
             let _ = crate::cfg::write(&c);
         }
     }

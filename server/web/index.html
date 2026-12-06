@@ -3009,9 +3009,11 @@ const SYNC = (function () {
         + (s.fail_count ? '（失败的再点一次只会重试没成的）' : '');
     } else {
       val.textContent = '开始';
-      txt.textContent = '把整库转成 128k AAC，省流播放不再等';
-      tip.textContent = (s.files ? '已有缓存 ' + s.files + ' 个，共 ' + pwGB(s.bytes) : '');
-      wrap.classList.toggle('on', !!s.files);
+      txt.textContent = s.files
+        ? '已有缓存 ' + s.files + ' 个 · ' + pwGB(s.bytes) + '，点一下补齐剩下的'
+        : '把整库转成 128k AAC，省流播放不再等';
+      tip.textContent = '';
+      wrap.classList.remove('on');
     }
   }
   function pwPoll(on) {

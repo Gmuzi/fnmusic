@@ -178,6 +178,33 @@ impl Store {
             let _ = conn.execute("ALTER TABLE play_counts ADD COLUMN title TEXT NOT NULL DEFAULT ''", []);
             let _ = conn.execute("ALTER TABLE play_counts ADD COLUMN artist TEXT NOT NULL DEFAULT ''", []);
         }
+        // 增量迁移（方案 A）：播放现场从「快照 + LWW」升级为「锚点 + owner」，
+        // v2 一列装锚点 JSON；老的 json/client_ts/device 列保持原样做兼容读取。
+        let has_v2: bool = conn
+            .prepare("SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='v2'")
+            .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has_v2 {
+            let _ = conn.execute("ALTER TABLE session ADD COLUMN v2 TEXT NOT NULL DEFAULT ''", []);
+        }
+        // legacy 通道用量埋点：连续 7 天零请求即可删通道，硬上限 3 个月
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS legacy_hits (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               path TEXT NOT NULL DEFAULT '',
+               device TEXT NOT NULL DEFAULT '',
+               ua TEXT NOT NULL DEFAULT '',
+               ts INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_legacy_hits_ts ON legacy_hits(ts);
+             CREATE TABLE IF NOT EXISTS device_profiles (
+               device_id TEXT PRIMARY KEY,
+               latency_ms INTEGER NOT NULL DEFAULT 35,
+               startup_ms INTEGER NOT NULL DEFAULT 350,
+               updated_at INTEGER NOT NULL DEFAULT 0
+             );",
+        );
         Ok(Store { db: Mutex::new(conn), path: path.to_string() })
     }
 
@@ -730,6 +757,343 @@ impl Store {
         );
         (text.to_string(), client_ts, device.to_string(), now)
     }
+
+    /* ---------------- 播放现场 v2：锚点（方案 A） ----------------
+       锚点 = 可听位置 + 服务端时间 + 出声权（owner/epoch）+ 队列游标（song_id/qi/seed）。
+       队列本身不进锚点：807 首的 ids 只在老的兼容快照里留一份，SSE 只推锚点。 */
+
+    fn anchor_default() -> Value {
+        json!({
+            "seq": 0, "epoch": 0, "owner": "", "song_id": "", "qi": 0,
+            "pos_ms": 0, "server_ms": 0, "playing": false, "rate": 1.0,
+            "dur_ms": 0, "mode": "loop-list", "shuffle": false, "seed": 0
+        })
+    }
+
+    /// 老客户端只写过 LWW 快照时，用它合成一个锚点（owner 记成那台设备、暂停态）
+    fn anchor_from_legacy(text: &str, _ts: i64, dev: &str, at: i64) -> Value {
+        let v: Value = serde_json::from_str(text).unwrap_or_else(|_| json!({}));
+        let ids = v.get("ids").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let qi = v.get("qi").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
+        let song_id = ids
+            .get(qi as usize)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        json!({
+            "seq": 0,
+            "epoch": 0,
+            "owner": dev,
+            "song_id": song_id,
+            "qi": qi,
+            "pos_ms": (v.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0) * 1000.0).round() as i64,
+            "server_ms": at,
+            "playing": false,
+            "rate": 1.0,
+            "dur_ms": 0,
+            "mode": Self::norm_mode(v.get("mode")),
+            "shuffle": v.get("shuffle").and_then(|x| x.as_bool()).unwrap_or(false),
+            "seed": 0
+        })
+    }
+
+    /// 读锚点（v2 优先，没有就从老的 LWW 快照合成）
+    pub fn anchor_get(&self, uid: i64) -> Value {
+        let c = self.db.lock().unwrap();
+        let row: Option<(String, String, i64, String, i64)> = c
+            .query_row(
+                "SELECT v2, json, client_ts, device, at FROM session WHERE user_id=?",
+                params![uid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .unwrap_or(None);
+        match row {
+            Some((v2, js, ts, dev, at)) => {
+                if v2.trim().is_empty() {
+                    Self::anchor_from_legacy(&js, ts, &dev, at)
+                } else {
+                    serde_json::from_str(&v2).unwrap_or_else(|_| Self::anchor_from_legacy(&js, ts, &dev, at))
+                }
+            }
+            None => Self::anchor_default(),
+        }
+    }
+
+    fn anchor_row(c: &Connection, uid: i64) -> Option<(String, String, i64, String, i64)> {
+        c.query_row(
+            "SELECT v2, json, client_ts, device, at FROM session WHERE user_id=?",
+            params![uid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .unwrap_or(None)
+    }
+
+    fn anchor_write(c: &Connection, uid: i64, a: &Value) -> Value {
+        let at = a.get("server_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+        let _ = c.execute(
+            "INSERT INTO session(user_id, v2, at) VALUES(?,?,?)
+             ON CONFLICT(user_id) DO UPDATE SET v2=excluded.v2, at=excluded.at",
+            params![uid, a.to_string(), at],
+        );
+        a.clone()
+    }
+
+    fn num(a: &Value, k: &str) -> i64 {
+        a.get(k).and_then(|x| x.as_i64()).unwrap_or(0)
+    }
+
+    /// 两端对循环模式的词表不一样（桌面 loop-list/loop-one，网页 list/single），
+    /// 锚点里统一成桌面那套，客户端各自映射。
+    fn norm_mode(v: Option<&Value>) -> String {
+        let s = v.and_then(|x| x.as_str()).unwrap_or("").trim();
+        match s {
+            "loop-list" | "list" | "" => "loop-list",
+            "loop-one" | "single" | "one" => "loop-one",
+            "shuffle" | "random" => "shuffle",
+            other => {
+                if ["loop-list", "loop-one", "shuffle"].contains(&other) {
+                    "loop-list"
+                } else {
+                    "loop-list"
+                }
+            }
+        }
+        .to_string()
+    }
+
+    /// 抢出声权（CAS）：epoch 必须匹配，或者原 owner 心跳已失效（15 秒）
+    pub fn anchor_claim(&self, uid: i64, dev: &str, expect_epoch: i64, req: &Value) -> Result<Value, String> {
+        let now = now_ms();
+        let c = self.db.lock().unwrap();
+        let cur = match Self::anchor_row(&c, uid) {
+            Some((v2, js, ts, d, at)) => {
+                if v2.trim().is_empty() {
+                    Self::anchor_from_legacy(&js, ts, &d, at)
+                } else {
+                    serde_json::from_str(&v2).unwrap_or_else(|_| Self::anchor_from_legacy(&js, ts, &d, at))
+                }
+            }
+            None => Self::anchor_default(),
+        };
+        let owner = cur.get("owner").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let epoch = Self::num(&cur, "epoch");
+        let stale = now - Self::num(&cur, "server_ms") > 15_000;
+        if !owner.is_empty() && !stale && expect_epoch != epoch {
+            return Err(format!("epoch 不匹配（服务端 {}）", epoch));
+        }
+        let ids = req.get("ids");
+        let song_id = req.get("song_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let a = json!({
+            "seq": Self::num(&cur, "seq") + 1,
+            "epoch": epoch + 1,
+            "owner": dev,
+            "song_id": song_id,
+            "qi": Self::num(req, "qi"),
+            "pos_ms": Self::num(req, "pos_ms"),
+            "server_ms": now,
+            "playing": false,          // 等 ack 出声后才置 true
+            "rate": 1.0,
+            "dur_ms": Self::num(req, "dur_ms"),
+            "mode": Self::norm_mode(req.get("mode")),
+            "shuffle": req.get("shuffle").and_then(|x| x.as_bool()).unwrap_or(false),
+            "seed": Self::num(req, "seed")
+        });
+        // 老客户端还要靠 ids 恢复队列：claim 顺手把队列落进兼容快照
+        if let Some(list) = ids {
+            let mut legacy: Value = Self::anchor_row(&c, uid)
+                .map(|(_, js, _, _, _)| serde_json::from_str(&js).unwrap_or_else(|_| json!({})))
+                .unwrap_or_else(|| json!({}));
+            if let Some(o) = legacy.as_object_mut() {
+                o.insert("ids".into(), list.clone());
+                o.insert("qi".into(), json!(Self::num(req, "qi")));
+                o.insert("t".into(), json!(Self::num(req, "pos_ms") as f64 / 1000.0));
+                o.insert("mode".into(), a["mode"].clone());
+                o.insert("shuffle".into(), a["shuffle"].clone());
+            }
+            let _ = c.execute(
+                "UPDATE session SET json=?, client_ts=?, device=? WHERE user_id=?",
+                params![legacy.to_string(), now, dev, uid],
+            );
+        }
+        if let Some(u) = req.get("device_latency_ms").and_then(|x| x.as_i64()) {
+            let _ = c.execute(
+                "INSERT INTO device_profiles(device_id, latency_ms, updated_at) VALUES(?,?,?)
+                 ON CONFLICT(device_id) DO UPDATE SET latency_ms=excluded.latency_ms, updated_at=excluded.updated_at",
+                params![dev, u.clamp(0, 2000), now],
+            );
+        }
+        Ok(Self::anchor_write(&c, uid, &a))
+    }
+
+    /// 出声确认：用「真正出声那一刻」的位置重写锚点，把 startup 误差一次抹平
+    pub fn anchor_ack(&self, uid: i64, dev: &str, epoch: i64, pos_ms: i64) -> Result<Value, String> {
+        let now = now_ms();
+        let c = self.db.lock().unwrap();
+        let mut cur = self.anchor_locked(&c, uid);
+        if cur.get("owner").and_then(|x| x.as_str()) != Some(dev) || Self::num(&cur, "epoch") != epoch {
+            return Err("不是当前 owner 或 epoch 已变".into());
+        }
+        cur["pos_ms"] = json!(pos_ms.max(0));
+        cur["server_ms"] = json!(now);
+        cur["playing"] = json!(true);
+        cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        Ok(Self::anchor_write(&c, uid, &cur))
+    }
+
+    /// owner 心跳：每 5 秒一次，顺带把可听位置刷新成新锚点（吸收晶振漂移）
+    pub fn anchor_beat(&self, uid: i64, dev: &str, epoch: i64, pos_ms: i64, playing: bool) -> Result<Value, String> {
+        let now = now_ms();
+        let c = self.db.lock().unwrap();
+        let mut cur = self.anchor_locked(&c, uid);
+        if cur.get("owner").and_then(|x| x.as_str()) != Some(dev) || Self::num(&cur, "epoch") != epoch {
+            return Err("不是当前 owner 或 epoch 已变".into());
+        }
+        cur["pos_ms"] = json!(pos_ms.max(0));
+        cur["server_ms"] = json!(now);
+        cur["playing"] = json!(playing);
+        cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        Ok(Self::anchor_write(&c, uid, &cur))
+    }
+
+    fn anchor_locked(&self, c: &Connection, uid: i64) -> Value {
+        match Self::anchor_row(c, uid) {
+            Some((v2, js, ts, d, at)) => {
+                if v2.trim().is_empty() {
+                    Self::anchor_from_legacy(&js, ts, &d, at)
+                } else {
+                    serde_json::from_str(&v2).unwrap_or_else(|_| Self::anchor_from_legacy(&js, ts, &d, at))
+                }
+            }
+            None => Self::anchor_default(),
+        }
+    }
+
+    /// 主动让出出声权（关软件 / 手动停止跟随）
+    pub fn anchor_release(&self, uid: i64, dev: &str, epoch: i64, pos_ms: i64) -> Result<Value, String> {
+        let now = now_ms();
+        let c = self.db.lock().unwrap();
+        let mut cur = self.anchor_locked(&c, uid);
+        let owner = cur.get("owner").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if !owner.is_empty() && owner != dev {
+            return Err("不是当前 owner".into());
+        }
+        if !owner.is_empty() && Self::num(&cur, "epoch") != epoch {
+            return Err("epoch 已变".into());
+        }
+        cur["pos_ms"] = json!(pos_ms.max(0));
+        cur["server_ms"] = json!(now);
+        cur["playing"] = json!(false);
+        cur["owner"] = json!("");
+        cur["epoch"] = json!(Self::num(&cur, "epoch") + 1);
+        cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        Ok(Self::anchor_write(&c, uid, &cur))
+    }
+
+    /// 老客户端（LWW 快照）写入：只更新位置，不抢 owner，不做 fencing
+    pub fn anchor_legacy_apply(
+        &self,
+        uid: i64,
+        dev: &str,
+        pos_ms: i64,
+        playing: Option<bool>,
+        song_id: &str,
+        extras: &Value,
+    ) {
+        let now = now_ms();
+        let c = self.db.lock().unwrap();
+        let mut cur = self.anchor_locked(&c, uid);
+        let owner = cur.get("owner").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if !owner.is_empty() && owner != dev {
+            return; // 新 owner 正在放，旧客户端的话不再作数
+        }
+        cur["pos_ms"] = json!(pos_ms.max(0));
+        cur["server_ms"] = json!(now);
+        if let Some(p) = playing {
+            cur["playing"] = json!(p);
+        }
+        if !song_id.is_empty() {
+            cur["song_id"] = json!(song_id);
+        }
+        // 老快照里的曲序游标也带过来，免得跟随端拿不到第几首/什么模式
+        if extras.get("mode").and_then(|v| v.as_str()).is_some() {
+            cur["mode"] = json!(Self::norm_mode(extras.get("mode")));
+        }
+        for k in ["shuffle", "qi", "seed"] {
+            if let Some(v) = extras.get(k) {
+                if !v.is_null() {
+                    cur[k] = v.clone();
+                }
+            }
+        }
+        cur["seq"] = json!(Self::num(&cur, "seq") + 1);
+        Self::anchor_write(&c, uid, &cur);
+    }
+
+    /* ---------------- legacy 通道埋点 ---------------- */
+
+    pub fn legacy_hit(&self, path: &str, device: &str, ua: &str) {
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO legacy_hits(path, device, ua, ts) VALUES(?,?,?,?)",
+            params![path, device, ua, now_ms()],
+        );
+        // 只留 45 天，够判断「连续 7 天零请求」
+        let _ = c.execute("DELETE FROM legacy_hits WHERE ts < ?", params![now_ms() - 45 * 86_400_000]);
+    }
+
+    pub fn legacy_stats(&self) -> Value {
+        let c = self.db.lock().unwrap();
+        let mut rows: Vec<Value> = Vec::new();
+        if let Ok(mut st) = c.prepare(
+            "SELECT path, COUNT(*), MAX(ts), COUNT(DISTINCT device) FROM legacy_hits GROUP BY path",
+        ) {
+            if let Ok(it) = st.query_map([], |r| {
+                Ok(json!({
+                    "path": r.get::<_, String>(0)?,
+                    "hits": r.get::<_, i64>(1)?,
+                    "last_ts": r.get::<_, i64>(2)?,
+                    "devices": r.get::<_, i64>(3)?
+                }))
+            }) {
+                for x in it.flatten() {
+                    rows.push(x);
+                }
+            }
+        }
+        json!({ "ok": true, "channels": rows, "now": now_ms() })
+    }
+
+    /* ---------------- 设备档案（延迟/首声耗时） ---------------- */
+
+    pub fn device_profile(&self, dev: &str) -> (i64, i64) {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT latency_ms, startup_ms FROM device_profiles WHERE device_id=?",
+            params![dev],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .unwrap_or(None)
+        .unwrap_or((35, 350))
+    }
+
+    /// 学首声耗时：最近值占 1/3 权重，避免一次抖动改变全部判断
+    pub fn device_teach_startup(&self, dev: &str, ms: i64) {
+        if ms <= 0 || ms > 5000 {
+            return;
+        }
+        let (lat, old) = self.device_profile(dev);
+        let next = if old <= 0 { ms } else { (old * 2 + ms) / 3 };
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO device_profiles(device_id, latency_ms, startup_ms, updated_at) VALUES(?,?,?,?)
+             ON CONFLICT(device_id) DO UPDATE SET startup_ms=excluded.startup_ms, updated_at=excluded.updated_at",
+            params![dev, lat, next, now_ms()],
+        );
+    }
+
 
     /* ---------------- 听歌次数 ---------------- */
 

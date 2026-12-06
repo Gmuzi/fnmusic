@@ -3,13 +3,16 @@
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, patch, post},
     Json, Router,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, convert::Infallible, sync::Arc};
 
 mod dav;
 mod store;
@@ -27,6 +30,8 @@ struct App {
     cover_dir: std::path::PathBuf,
     /// 省流用的 128k AAC 缓存（ffmpeg 不在就整体降级）
     transcode: Option<transcode::Transcode>,
+    /// 播放现场变更广播：payload = {"uid":..,"anchor":{..}}，SSE 按 uid 过滤
+    tx: tokio::sync::broadcast::Sender<String>,
 }
 
 struct ApiErr(StatusCode, String);
@@ -375,16 +380,34 @@ async fn stats_blob_put(
 
 /* ---------------- 播放现场 ---------------- */
 
-/// 读播放现场：客户端启动时取服务端这份，和本机比 client_ts，谁新用谁。
+fn server_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 把锚点变更广播给所有 SSE 订阅者（没人订就没人收，忽略错误）
+fn publish(app: &App, uid: i64, a: &Value) {
+    let _ = app.tx.send(json!({ "uid": uid, "anchor": a }).to_string());
+}
+
+/// 服务端时钟：客户端用它做 NTP 式偏移测量（t0 / server_ms / t2 取中值）
+async fn api_now() -> Json<Value> {
+    Json(json!({ "ok": true, "server_ms": server_now_ms() }))
+}
+
+/// 读播放现场：返回锚点 + 老的兼容字段（老客户端仍读 session/client_ts/device）
 async fn session_get(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Json<Value>, ApiErr> {
     let uid = uid_of(&app, &h)?;
     let (text, ts, dev, at) = app.st.session_get(uid);
     let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-    Ok(Json(json!({ "ok": true, "session": v, "client_ts": ts, "device": dev, "at": at })))
+    let a = app.st.anchor_get(uid);
+    Ok(Json(json!({ "ok": true, "session": v, "client_ts": ts, "device": dev, "at": at, "anchor": a })))
 }
 
-/// 写播放现场：带 client_ts 做 last-write-wins。
-/// 返回服务端最终那一份 —— 如果别人的更新，客户端据此知道自己的已过期。
+/// 老的 LWW 写入：保留给没更新的客户端。
+/// 现在只更新位置，不抢 owner（否则旧版本会把新 owner 顶掉）；同时记一条通道埋点。
 async fn session_put(
     State(app): State<Arc<App>>,
     h: HeaderMap,
@@ -408,10 +431,177 @@ async fn session_put(
         .chars()
         .take(64)
         .collect();
+    let ua: String = h
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
+    app.st.legacy_hit("/api/session", &dev, &ua);
+    // 兼容：把位置同步进锚点（不改变 owner / epoch）。没有 t 字段说明不是播放现场，别动位置。
+    let t_ms = (s.get("t").and_then(|x| x.as_f64()).unwrap_or(0.0) * 1000.0).round() as i64;
+    let ids = s.get("ids").and_then(|x| x.as_array());
+    let qi = s.get("qi").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
+    let song_id = ids
+        .and_then(|a| a.get(qi as usize))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if s.get("t").and_then(|x| x.as_f64()).is_some() {
+        app.st.anchor_legacy_apply(uid, &dev, t_ms, None, &song_id, &s);
+        publish(&app, uid, &app.st.anchor_get(uid));
+    }
     let (text, ts, dev, at) = app.st.session_put(uid, &text, ts, &dev);
     let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-    Ok(Json(json!({ "ok": true, "session": v, "client_ts": ts, "device": dev, "at": at })))
+    let a = app.st.anchor_get(uid);
+    Ok(Json(json!({ "ok": true, "session": v, "client_ts": ts, "device": dev, "at": at, "anchor": a })))
 }
+
+/// 抢出声权（CAS）。expect_epoch 与服务端不一致且原 owner 心跳还新鲜 → 409
+async fn session_claim(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let dev: String = b
+        .get("device")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
+    if dev.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "device 必填"));
+    }
+    let expect = b.get("expect_epoch").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let (latency, startup) = app.st.device_profile(&dev);
+    let a = app
+        .st
+        .anchor_claim(uid, &dev, expect, &b)
+        .map_err(|e| err(StatusCode::CONFLICT, &e))?;
+    publish(&app, uid, &a);
+    Ok(Json(json!({
+        "ok": true, "anchor": a,
+        "startup_ms": startup, "latency_ms": latency,
+        "server_ms": server_now_ms()
+    })))
+}
+
+/// 出声确认：带「真正出声那一刻」的位置 + 实测首声耗时（回填学习）
+async fn session_ack(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let dev = str_of(&b, "device");
+    let epoch = b.get("epoch").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let pos = b.get("pos_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    if let Some(ms) = b.get("startup_ms").and_then(|v| v.as_i64()) {
+        app.st.device_teach_startup(&dev, ms);
+    }
+    let a = app
+        .st
+        .anchor_ack(uid, &dev, epoch, pos)
+        .map_err(|e| err(StatusCode::CONFLICT, &e))?;
+    publish(&app, uid, &a);
+    Ok(Json(json!({ "ok": true, "anchor": a, "server_ms": server_now_ms() })))
+}
+
+/// owner 心跳（5 秒一次）：刷新可听位置，等于持续重锚定
+async fn session_beat(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let dev = str_of(&b, "device");
+    let epoch = b.get("epoch").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let pos = b.get("pos_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    let playing = b.get("playing").and_then(|v| v.as_bool()).unwrap_or(true);
+    let a = app
+        .st
+        .anchor_beat(uid, &dev, epoch, pos, playing)
+        .map_err(|e| err(StatusCode::CONFLICT, &e))?;
+    publish(&app, uid, &a);
+    Ok(Json(json!({ "ok": true, "anchor": a, "server_ms": server_now_ms() })))
+}
+
+/// 主动让出出声权
+async fn session_release(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let dev = str_of(&b, "device");
+    let epoch = b.get("epoch").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let pos = b.get("pos_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    let a = app
+        .st
+        .anchor_release(uid, &dev, epoch, pos)
+        .map_err(|e| err(StatusCode::CONFLICT, &e))?;
+    publish(&app, uid, &a);
+    Ok(Json(json!({ "ok": true, "anchor": a })))
+}
+
+fn str_of(b: &Value, k: &str) -> String {
+    b.get(k)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect()
+}
+
+/// SSE：锚点变更推送（客户端用 fetch + ReadableStream 读，保持 Bearer 头）
+async fn session_stream(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Response, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let rx = app.tx.subscribe();
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await; // 吃掉 interval 的「立刻触发」，避免刚连上就 ping 一下
+    let s = futures_util::stream::unfold((rx, uid, tick), |(mut rx, uid, mut tick)| async move {
+        loop {
+            tokio::select! {
+                r = rx.recv() => match r {
+                    Ok(msg) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&msg) {
+                            if v.get("uid").and_then(|x| x.as_i64()) == Some(uid) {
+                                let data = v.get("anchor").cloned().unwrap_or_else(|| json!({})).to_string();
+                                let ev = Event::default().event("anchor").data(data);
+                                return Some((Ok::<Event, Infallible>(ev), (rx, uid, tick)));
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return None,
+                },
+                _ = tick.tick() => {
+                    return Some((Ok::<Event, Infallible>(Event::default().comment("ping")), (rx, uid, tick)));
+                }
+            }
+        }
+    });
+    let mut resp = Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+    resp.headers_mut()
+        .insert("X-Accel-Buffering", HeaderValue::from_static("no"));
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(resp)
+}
+
+/// legacy 通道用量：判断「连续 7 天零请求」用
+async fn session_legacy_stats(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Json<Value>, ApiErr> {
+    uid_of(&app, &h)?;
+    Ok(Json(app.st.legacy_stats()))
+}
+
 
 async fn stats(
     State(app): State<Arc<App>>,
@@ -1492,6 +1682,7 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         cover_dir,
         // 只有本地目录模式才有源文件可转；WebDAV 模式整体降级为直出
         transcode: Some(transcode::Transcode::new(&db)),
+        tx: tokio::sync::broadcast::channel(64).0,
     });
 
     // 空库 + 本地目录模式：启动时自动扫一遍，NAS 上不用客户端推送也能自建索引
@@ -1534,7 +1725,15 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         .route("/api/stats/summary", get(stats_summary))
         .route("/api/stats/today", get(stats_today))
         .route("/api/stats/blob", get(stats_blob_get).put(stats_blob_put))
-        .route("/api/session", get(session_get).put(session_put))        .route("/api/playlist", post(playlist_create))
+        .route("/api/session", get(session_get).put(session_put))
+        .route("/api/now", get(api_now))
+        .route("/api/session/stream", get(session_stream))
+        .route("/api/session/claim", post(session_claim))
+        .route("/api/session/ack", post(session_ack))
+        .route("/api/session/beat", post(session_beat))
+        .route("/api/session/release", post(session_release))
+        .route("/api/session/legacy-stats", get(session_legacy_stats))
+        .route("/api/playlist", post(playlist_create))
         .route("/api/playlists", get(playlists_list))
         .route("/api/playlist/:id", patch(playlist_rename).delete(playlist_delete))
         .route("/api/playlist/:id/add", post(playlist_add))

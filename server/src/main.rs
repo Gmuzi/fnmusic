@@ -1524,8 +1524,10 @@ fn scan_dir(root: &str) -> Vec<Value> {
 async fn library_scan(
     State(app): State<Arc<App>>,
     h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiErr> {
     uid_of(&app, &h)?;
+    let force = q.get("force").map(|v| v == "1" || v == "true").unwrap_or(false);
     let root = app
         .media
         .root()
@@ -1534,11 +1536,43 @@ async fn library_scan(
         .await
         .unwrap_or_default();
     let scanned = list.len();
+    let before = app.st.songs_count();
     let n = app.st.songs_sync(&list);
+    // 全量扫描就是真相：库里多出来的（NAS 上已删的歌）要一起清掉。
+    // 安全阀：扫到 0 首、或比原库少了两成以上，按「挂载掉线/扫一半」处理，只增不删；
+    // 确实删了大批歌的情况用 ?force=1 明确要求对账。
+    let keep: Vec<String> = list
+        .iter()
+        .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(|v| v.to_string()))
+        .collect();
+    let suspicious = scanned == 0 || (before > 0 && (scanned as i64) * 10 < before * 8);
+    let removed = if keep.is_empty() || (suspicious && !force) {
+        tracing::warn!(
+            "曲库重扫结果异常：scanned={} 原库={} force={}，跳过删除",
+            scanned,
+            before,
+            force
+        );
+        None
+    } else {
+        Some(app.st.songs_prune(&keep))
+    };
     // 对账：曲库重扫后孤儿数不应增长；涨了说明 id 规则被改坏了，日志里能第一时间看见
     let orphans = app.st.orphan_count();
-    tracing::info!("曲库重扫完成：scanned={} saved={} 孤儿 song_id={}", scanned, n, orphans);
-    Ok(Json(json!({"ok": true, "scanned": scanned, "saved": n, "orphans": orphans})))
+    tracing::info!(
+        "曲库重扫完成：scanned={} saved={} removed={} 孤儿 song_id={}",
+        scanned,
+        n,
+        removed.map(|v| v as i64).unwrap_or(-1),
+        orphans
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "scanned": scanned,
+        "saved": n,
+        "removed": removed,
+        "orphans": orphans
+    })))
 }
 
 /* ---------------- 网页播放器 ---------------- */

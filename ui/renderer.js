@@ -2535,6 +2535,30 @@ $('#btnSvcSync').addEventListener('click', async () => {
   }
 });
 
+$('#btnWipeStats').addEventListener('click', async () => {
+  if (!confirm('清空全部播放数据？听歌次数、累计时长、最近播放都会归零，且不可撤销。')) return;
+  const btn = $('#btnWipeStats');
+  const msg = $('#wipeMsg');
+  btn.disabled = true;
+  msg.className = 'form-msg';
+  msg.textContent = '正在清零…';
+  const r = await window.api.statsWipeAll();
+  btn.disabled = false;
+  if (!r || !r.ok) {
+    msg.className = 'form-msg err';
+    msg.textContent = r && (r.message || (r.remote && r.remote.message)) ? (r.message || r.remote.message) : '清零失败';
+    return;
+  }
+  // 本机这份统计也要一起归零，否则下一次心跳就把旧数合并回服务端
+  try { if (window.FNM && window.FNM.stats && window.FNM.stats.clear) window.FNM.stats.clear(); } catch (e) {}
+  try { if (window.FNM && window.FNM.stats && window.FNM.stats.push) window.FNM.stats.push(); } catch (e) {}
+  msg.className = 'form-msg ok';
+  msg.textContent = '已清零' + (r.deletedCounts ? '（服务端 ' + r.deletedCounts + ' 条次数）' : '');
+  toast('播放数据已清零');
+  try { if (window.fnmLib && window.fnmLib.reload) await window.fnmLib.reload(); } catch (e) {}
+  refreshView();
+});
+
 svcRefresh();
 
 $('#btnTestServer').addEventListener('click', async () => {

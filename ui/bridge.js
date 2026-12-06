@@ -44,6 +44,7 @@
     cloudLogin: (baseUrl, name, pass, lanIp) => invoke('cloud_login', { baseUrl, name, pass, lanIp: lanIp || '' }),
     cloudLogout: () => invoke('cloud_logout'),
     cloudSyncLibrary: () => invoke('cloud_sync_library'),
+    statsWipeAll: () => invoke('stats_wipe_all'),
     cloudPrefsGet: () => invoke('cloud_prefs_get'),
     cloudPrefsPut: (prefs, at) => invoke('cloud_prefs_put', { prefs, at }),
     cloudSessionGet: () => invoke('cloud_session_get'),

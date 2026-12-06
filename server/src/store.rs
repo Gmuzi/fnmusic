@@ -457,6 +457,41 @@ impl Store {
         n
     }
 
+    /// 曲库对账：把「这次扫描里没有出现」的歌删掉，连带清掉指向它的收藏/歌单条目/播放进度。
+    /// 只给本地目录的**全量**扫描用 —— 扫描结果就是真相。play_counts 故意不动：
+    /// 那张表冗余存了 title/artist，专门用来显示「已不在曲库」的历史统计。
+    /// 调用方必须先确认 keep 非空且数量没有异常骤降，避免 NAS 挂载掉线时把整库清空。
+    pub fn songs_prune(&self, keep: &[String]) -> usize {
+        if keep.is_empty() {
+            return 0;
+        }
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction().unwrap();
+        let _ = tx.execute("CREATE TEMP TABLE IF NOT EXISTS _keep(id TEXT PRIMARY KEY)", []);
+        let _ = tx.execute("DELETE FROM _keep", []);
+        {
+            let mut st = match tx.prepare("INSERT OR IGNORE INTO _keep(id) VALUES(?)") {
+                Ok(st) => st,
+                Err(_) => return 0,
+            };
+            for id in keep {
+                let _ = st.execute(params![id]);
+            }
+        }
+        for sql in [
+            "DELETE FROM favorites      WHERE song_id NOT IN (SELECT id FROM _keep)",
+            "DELETE FROM playlist_songs WHERE song_id NOT IN (SELECT id FROM _keep)",
+            "DELETE FROM progress       WHERE song_id NOT IN (SELECT id FROM _keep)",
+        ] {
+            let _ = tx.execute(sql, []);
+        }
+        let removed = tx
+            .execute("DELETE FROM songs WHERE id NOT IN (SELECT id FROM _keep)", [])
+            .unwrap_or(0);
+        tx.commit().ok();
+        removed
+    }
+
     pub fn songs_count(&self) -> i64 {
         let c = self.db.lock().unwrap();
         c.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get(0))
@@ -721,6 +756,10 @@ impl Store {
         let counts = c.execute("DELETE FROM play_counts", []).unwrap_or(0);
         let progress = c.execute("DELETE FROM progress WHERE user_id=?1", params![uid]).unwrap_or(0);
         let _ = c.execute("DELETE FROM stats_blob WHERE user_id=?1", params![uid]);
+        // 中间表也要清：play_day 存的是「设备+天+歌」的绝对次数、play_marks 是去重钥匙。
+        // 只清 play_counts 的话，今天再听同一首会拿旧绝对值回填，数字等于没清。
+        let _ = c.execute("DELETE FROM play_day WHERE user_id=?1", params![uid]);
+        let _ = c.execute("DELETE FROM play_marks WHERE user_id=?1", params![uid]);
         (bak, counts, progress)
     }
 

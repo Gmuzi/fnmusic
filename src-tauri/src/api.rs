@@ -666,6 +666,51 @@ pub async fn cloud_stats_put(stats: Value) -> Value {
     .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))
 }
 
+/// 一键清零播放数据：先清服务端（次数/时长/最近播放/中间表），再清本机（次数、历史）。
+/// 顺序不能反 —— 客户端只会往上合并，先清本机的话下一次心跳就把旧数推回服务端了。
+#[tauri::command]
+pub async fn stats_wipe_all() -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut remote = json!({ "ok": false, "message": "未登录服务端，只清了本机" });
+        let cloud = cfg::read().cloud();
+        let cloud_ready = match &cloud {
+            Some(c) if c.ready() => Some(c.clone()),
+            _ => None,
+        };
+        if let Some(c) = cloud_ready {
+            let cli = reqwest::blocking::Client::builder()
+                .danger_accept_invalid_certs(true)
+                .timeout(std::time::Duration::from_secs(20))
+                .build();
+            remote = match cli {
+                Ok(cli) => match cli
+                    .post(format!("{}/api/stats/reset", c.base_url))
+                    .bearer_auth(&c.token)
+                    .send()
+                {
+                    Ok(r) => r
+                        .json::<Value>()
+                        .unwrap_or_else(|e| json!({ "ok": false, "message": format!("服务端返回无法解析：{}", e) })),
+                    Err(e) => json!({ "ok": false, "message": format!("连不上服务端：{}", e) }),
+                },
+                Err(e) => json!({ "ok": false, "message": e.to_string() }),
+            };
+        }
+        let local_counts = db::counts_clear();
+        let local_hist = db::history_clear();
+        let remote_ok = remote.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        json!({
+            "ok": remote_ok && local_counts.is_ok() && local_hist.is_ok(),
+            "remoteOk": remote_ok,
+            "remote": remote,
+            "deletedCounts": remote.get("deleted_counts").and_then(|v| v.as_i64()).unwrap_or(0),
+            "localMessage": if local_counts.is_err() || local_hist.is_err() { "本机统计清理失败" } else { "" }
+        })
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))
+}
+
 /// 从老版本账号档案里把「时长明细」翻出来。
 /// 为什么需要这条：老版把统计只存在 users-local.json，迁移到服务端账号后这份档案
 /// 被改名成 .legacy-bak，界面就读不到了。取各账号里 total 最大的那份返回。

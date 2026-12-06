@@ -1736,6 +1736,18 @@
       await refreshAll();
       paintStats();
     }
+    // 纯云模式：曲库以服务端为准。启动后静默对一次账，
+    // NAS 上删掉的歌本机也跟着消失，不用再手动点「同步曲库」。
+    const cloudOn = !!(state.cfg && state.cfg.cloud && state.cfg.cloud.token);
+    if (cloudOn && !servers.length && !folders.length) {
+      window.api.cloudSyncLibrary().then(async (r) => {
+        if (!r || !r.ok) return;
+        if (r.removed || (r.count && r.count !== state.songs.length)) {
+          await loadLibrary();
+          paintStats();
+        }
+      }).catch(() => {});
+    }
     // 未播放时也允许直接进全屏页
     const np = q('.now-playing');
     if (np) np.addEventListener('dblclick', (e) => {

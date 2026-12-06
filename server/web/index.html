@@ -680,7 +680,11 @@ try {
           </div>
           <div class="set-item" id="rowReload">
             <span class="si-ico" style="background:linear-gradient(145deg,#8fa07c,#6d8059)"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg></span>
-            <span class="si-main"><span class="si-t">重新加载曲库</span><span class="si-s">从服务端重新获取索引</span></span>
+            <span class="si-main"><span class="si-t">重新加载曲库</span><span class="si-s">重扫 NAS 目录并对账，删掉的歌会一起消失</span></span>
+          </div>
+          <div class="set-item" id="rowWipe">
+            <span class="si-ico" style="background:linear-gradient(145deg,#b58a8a,#8d6666)"><svg viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6.5 7l1 12.5h9L17.5 7"/></svg></span>
+            <span class="si-main"><span class="si-t">清空播放数据</span><span class="si-s">听歌次数、累计时长、最近播放一起归零</span></span>
           </div>
         </div>
       </div>
@@ -908,7 +912,7 @@ try {
     const et = noCache ? null : localStorage.getItem('fnm_lib_etag');
     if (et) h['If-None-Match'] = et;
     let r;
-    try { r = await fetch(withBase('/api/songs?limit=5000'), { headers: h }); }
+    try { r = await fetch(withBase('/api/songs?limit=5000'), { headers: h, cache: noCache ? 'no-store' : 'default' }); }
     catch (e) { throw new Error('连不上服务端（' + apiBaseName() + '），检查地址或网络'); }
     if (r.status === 304) return null;
     if (r.status === 401) {
@@ -2820,7 +2824,41 @@ const SYNC = (function () {
   };
   $('#btnTheme').addEventListener('click', toggleTheme);
   $('#rowTheme2').addEventListener('click', toggleTheme);
-  $('#rowReload').addEventListener('click', () => boot(true));
+  $('#rowReload').addEventListener('click', async () => {
+    const sub = $('#rowReload').querySelector('.si-s');
+    const old = sub.textContent;
+    sub.textContent = '正在重扫服务器曲库…';
+    let scanned = 0, removed = 0, note = '';
+    try {
+      const r = await post('/api/library/scan');
+      scanned = r.scanned || 0;
+      removed = r.removed || 0;
+      if (r.removed === null || r.removed === undefined) note = '（扫描数异常偏少，已跳过删除，可再点一次或检查 NAS 挂载）';
+    } catch (e) {
+      note = '（重扫失败：' + e.message + '，只重新拉取索引）';
+    }
+    // 索引变了就得整包重来：304 的 ETag 只管「内容一样」，这里要的是「一定是新的」
+    try { localStorage.removeItem('fnm_lib_etag'); localStorage.removeItem('fnm_lib'); } catch (e) {}
+    songs = [];
+    try { await boot(true); } catch (e) {}
+    sub.textContent = '已重扫 ' + scanned + ' 首' + (removed ? '，清理 ' + removed + ' 首' : '') + note;
+    setTimeout(() => { sub.textContent = old; }, 6000);
+  });
+  $('#rowWipe').addEventListener('click', async () => {
+    if (!confirm('清空全部播放数据？听歌次数、累计时长、最近播放都会归零，且不可撤销。')) return;
+    const sub = $('#rowWipe').querySelector('.si-s');
+    const old = sub.textContent;
+    sub.textContent = '正在清零…';
+    try {
+      const r = await post('/api/stats/reset');
+      try { localStorage.removeItem('fnm_lib_etag'); } catch (e) {}
+      renderHist();
+      sub.textContent = '已清零' + (r && r.deleted_counts ? '（' + r.deleted_counts + ' 条次数）' : '');
+    } catch (e) {
+      sub.textContent = '清零失败：' + e.message;
+    }
+    setTimeout(() => { sub.textContent = old; }, 6000);
+  });
   $('#rowLogout').addEventListener('click', () => { if (confirm('退出登录？')) logout(); });
   const statsRow = $('#rowStats');
   if (statsRow) statsRow.addEventListener('click', openStats);

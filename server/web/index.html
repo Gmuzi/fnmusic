@@ -1769,9 +1769,59 @@ try {
     startTrack();
   }
 
+  /* iOS Safari 的 currentTime 赋值：metadata 刚到时经常被丢掉（要等真有可 seek 的数据），
+     一次赋值就完事就是「进度条 60 秒、声音从 0 开始」。这里在几个事件上反复校正，
+     到位（或超时）才回调，调用方靠它决定什么时候放开声音。
+     放在最外层作用域：页面逻辑（applySess）和 SYNC 模块都要用。 */
+  function seekHard(target, opts) {
+    if (!act) return;
+    const want = Math.max(0, Number(target) || 0);
+    const tries = (opts && opts.tries) || 12;
+    let n = 0, done = false;
+    const evs = ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeked', 'playing'];
+    const near = () => {
+      const cur = Number(act.currentTime) || 0;
+      const dur = Number(act.duration) || 0;
+      return Math.abs(cur - want) <= 1.2 || (dur > 0 && want >= dur - 1.5 && cur >= dur - 3);
+    };
+    const finish = () => {
+      if (done) return;
+      done = true;
+      evs.forEach((ev) => { try { act.removeEventListener(ev, tick); } catch (e) {} });
+      if (opts && opts.onDone) opts.onDone(near());
+    };
+    const tick = () => {
+      if (done) return;
+      if (near()) return finish();
+      try { act.currentTime = want; } catch (e) {}
+      if (++n >= tries) return finish();
+      setTimeout(tick, n < 4 ? 220 : 500);
+    };
+    evs.forEach((ev) => act.addEventListener(ev, tick));
+    setTimeout(() => { if (!done) finish(); }, (opts && opts.timeout) || 6000);
+    tick();
+  }
+
   function startTrack() {
     // 正在跟随别的设备：用户点了播放/切歌 = 想接管，先抢权再起播
-    if (SYNC.isFollowing()) { SYNC.takeOverThen(() => startTrack()); return; }
+    if (SYNC.isFollowing()) {
+      // iOS Safari 只认同步手势里的 play()：不等接口，先把这首新歌起起来（本来就该从 0 开始），
+      // 抢到权之后再补一次现场（afterTrackStart 会换 play_id 和 epoch）
+      try {
+        const s0 = queue[qi];
+        if (s0) {
+          act.preload = 'auto';
+          act.muted = false;
+          const u = streamUrl(s0, qualityFor());
+          if (act.src !== u) act.src = u;
+          act.currentTime = 0;
+          act.play().catch(() => {});
+          paintNow(s0);
+        }
+      } catch (e) {}
+      SYNC.takeOverThen(() => { try { SYNC.afterTrackStart(); } catch (e) {} }, 0);
+      return;
+    }
     const s = queue[qi];
     if (!s) return;
     pushProgress(true);
@@ -1879,10 +1929,11 @@ try {
     act.addEventListener('loadedmetadata', function once() {
       act.removeEventListener('loadedmetadata', once);
       if (!act.duration) return;
-      if (t > 1 && t < act.duration - 2) { try { act.currentTime = t; } catch (e) {} }
       $('#dt').textContent = fmt(act.duration);
       paintProgress(act.currentTime / act.duration);
     });
+    // Safari 上 metadata 刚到的 seek 经常被丢掉，这里用同一个重试逻辑，位置才不会停在 0
+    if (t > 1) seekHard(t, { tries: 8, onDone: () => paintProgress((act.duration ? act.currentTime / act.duration : 0)) });
     paintNow(queue[qi]);
     // 副标题保持正常的「歌手 · 专辑」，状态靠进度条停在原处 + 播放键表达
     // 服务端那份胜出时，顺手落成本机缓存，下次秒开
@@ -1946,12 +1997,20 @@ try {
 
   function togglePlay() {
     if (SYNC.isFollowing()) {
-      // 跟随时点播放 = 接管：抢到权后从这里接着放
-      SYNC.takeOverThen(() => {});
+      // 跟随时点播放 = 接管：抢到权后按锚点接着放
+      SYNC.takeOverThen();
       return;
     }
     if (!act.src) { if (songs.length) playQueue(shuffle(songs).slice(0, 50), 0); return; }
-    act.paused ? act.play().catch(() => {}) : act.pause();
+    if (!act.paused) { act.pause(); return; }
+    // 刷新过页面、引擎停在 0 秒，但现场（锚点）其实在几十秒：
+    // 直接 play 会「界面 60 秒、声音从头开始」，所以按现场续放（Safari 尤其明显）
+    if (SYNC.isOwner() && (act.currentTime || 0) < 1.5 && SYNC.anchorPos() > 2000
+        && SYNC.anchorSong() === (queue[qi] && queue[qi].id)) {
+      SYNC.playFromAnchor();
+      return;
+    }
+    act.play().catch(() => {});
   }
 
   /* ================= 睡眠定时 =================
@@ -2153,7 +2212,8 @@ const SYNC = (function () {
       + 'background:#e57840;color:#fff;font-weight:600">在这里播放</button>';
     document.body.appendChild(el);
     el.querySelector('#syncBarBtn').addEventListener('click', () => {
-      takeOverThen(() => { /* claim 成功后按锚点续放 */ playFromAnchor(); });
+      // 抢到权后由 takeOverThen 自己按锚点续放；别在这里再 playFromAnchor（会把 src 重挂回 0）
+      takeOverThen();
     });
     return el;
   }
@@ -2297,28 +2357,37 @@ const SYNC = (function () {
   }
 
   // 接管后按锚点续放：先抢权，再按「锚点位置 + 起播耗时」提前定位，出声后 ack 校准
-  async function takeOverThen(after) {
+  async function takeOverThen(after, posOverride) {
     if (claimBusy) return;
     claimBusy = true;
+    const pos = (posOverride == null ? posMs() : Math.max(0, posOverride));
+    const s0 = queue[qi];
+    // iOS Safari 只认同步手势里的 play()，await 之后就不算数了。
+    // 所以先在手势里把声音起起来（静音），抢到权、跳到位之后再放开音量，
+    // 这样既不会因为等接口而播不出声，也不会让人听见「从头开始」的那一段。
+    if (s0 && !after) {
+      try {
+        act.preload = 'auto';
+        act.muted = true;
+        const u = streamUrl(s0, qualityFor());
+        if (act.src !== u) act.src = u;
+        act.play().catch(() => {});
+      } catch (e) {}
+    }
     try {
-      const pos = posMs();
       await claim();
-      const s = queue[qi];
+      const s = queue[qi] || s0;
       if (!s) { claimBusy = false; return; }
       lastAck = 0;
-      act.preload = 'auto';
-      act.src = streamUrl(s, qualityFor());
-      const target = (pos + startupMs) / 1000;
-      const seekNow = () => {
-        try { act.currentTime = target; } catch (e) {}
-        act.play().catch(() => {});
-      };
-      if (act.readyState >= 1) seekNow();
-      else act.addEventListener('loadedmetadata', seekNow, { once: true });
       paintNow(s);
-      if (after) after();
+      if (after) { try { act.muted = false; } catch (e) {} after(); return; }
+      const target = (pos + startupMs) / 1000;
+      const u = streamUrl(s, qualityFor());
+      if (act.src !== u) { act.src = u; act.play().catch(() => {}); }
+      seekHard(target, { onDone: () => { try { act.muted = false; } catch (e) {} } });
     } catch (e) {
       // 抢不到（别人刚换了曲）就老实跟随，别硬抢
+      try { act.muted = false; } catch (x) {}
       try { window.__syncErr = String(e && e.message || e); } catch (x) {}
       try { if (typeof window.fnmToast === 'function') window.fnmToast('这台设备没能接管：' + (e.message || e)); } catch (x) {}
     } finally {
@@ -2331,10 +2400,10 @@ const SYNC = (function () {
     const s = queue[qi];
     if (!s) return;
     act.preload = 'auto';
-    act.src = streamUrl(s, qualityFor());
-    const target = (posMs() + startupMs) / 1000;
-    const go = () => { try { act.currentTime = target; } catch (e) {} act.play().catch(() => {}); };
-    if (act.readyState >= 1) go(); else act.addEventListener('loadedmetadata', go, { once: true });
+    const u = streamUrl(s, qualityFor());
+    if (act.src !== u) act.src = u;
+    act.play().catch(() => {});
+    seekHard((posMs() + startupMs) / 1000);
     paintNow(s);
   }
 
@@ -2559,6 +2628,8 @@ const SYNC = (function () {
     push, ack, release, refreshAnchor,
     afterTrackStart, tickWhileOwner, onSeek, onPlayState,
     setUid, labelOf,
+    anchorPos: () => (anchor ? (anchor.pos_ms || 0) : 0),
+    anchorSong: () => (anchor ? (anchor.song_id || '') : ''),
     debug: () => ({ role: role, devId: devId, epoch: epoch, offset: offset, peer: peerName,
       sseAlive: sseAlive, anchor: anchor }),
     get active() { return syncOn; }

@@ -106,6 +106,18 @@ CREATE TABLE IF NOT EXISTS stats_blob (
   json    TEXT NOT NULL DEFAULT '{}',
   at      INTEGER NOT NULL DEFAULT 0
 );
+
+-- 播放现场：队列、当前第几首、播到几分几秒、播放模式。
+-- 跟账号走，不跟浏览器走 —— iOS 上「主屏 App」和 Safari 是两个独立存储容器，
+-- localStorage 互不相通；只存本机的话，一端播到一半、另一端打开就是空白。
+-- 冲突用 client_ts 做 last-write-wins，谁的时间戳新用谁。
+CREATE TABLE IF NOT EXISTS session (
+  user_id   INTEGER PRIMARY KEY,
+  json      TEXT NOT NULL DEFAULT '{}',
+  client_ts INTEGER NOT NULL DEFAULT 0,
+  device    TEXT NOT NULL DEFAULT '',
+  at        INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 fn now_ms() -> i64 {
@@ -658,6 +670,45 @@ impl Store {
             );
         }
         (text, at)
+    }
+
+    /* ---------------- 播放现场 ---------------- */
+
+    /// 读该账号的播放现场：(JSON 文本, client_ts, device, 写入时间)。没有就空。
+    pub fn session_get(&self, uid: i64) -> (String, i64, String, i64) {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT json, client_ts, device, at FROM session WHERE user_id=?",
+            params![uid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
+        )
+        .unwrap_or_else(|_| ("{}".to_string(), 0, String::new(), 0))
+    }
+
+    /// 写播放现场：只有 client_ts 比已存的更新才覆盖（多端 last-write-wins），
+    /// 否则原样返回服务端那一份，让客户端知道自己的更旧、应该用服务端的。
+    pub fn session_put(&self, uid: i64, text: &str, client_ts: i64, device: &str) -> (String, i64, String, i64) {
+        let now = now_ms();
+        let c = self.db.lock().unwrap();
+        let cur: Option<(String, i64, String, i64)> = c
+            .query_row(
+                "SELECT json, client_ts, device, at FROM session WHERE user_id=?",
+                params![uid],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
+            )
+            .ok();
+        if let Some((old_json, old_ts, old_dev, old_at)) = cur {
+            if client_ts <= old_ts {
+                return (old_json, old_ts, old_dev, old_at);
+            }
+        }
+        let _ = c.execute(
+            "INSERT INTO session(user_id,json,client_ts,device,at) VALUES(?,?,?,?,?)
+             ON CONFLICT(user_id) DO UPDATE SET json=excluded.json, client_ts=excluded.client_ts,
+                                              device=excluded.device, at=excluded.at",
+            params![uid, text, client_ts, device, now],
+        );
+        (text.to_string(), client_ts, device.to_string(), now)
     }
 
     /* ---------------- 听歌次数 ---------------- */

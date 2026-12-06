@@ -357,6 +357,46 @@ async fn stats_blob_put(
     Ok(Json(json!({ "ok": true, "stats": v, "at": at })))
 }
 
+/* ---------------- 播放现场 ---------------- */
+
+/// 读播放现场：客户端启动时取服务端这份，和本机比 client_ts，谁新用谁。
+async fn session_get(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let (text, ts, dev, at) = app.st.session_get(uid);
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    Ok(Json(json!({ "ok": true, "session": v, "client_ts": ts, "device": dev, "at": at })))
+}
+
+/// 写播放现场：带 client_ts 做 last-write-wins。
+/// 返回服务端最终那一份 —— 如果别人的更新，客户端据此知道自己的已过期。
+async fn session_put(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let s = b.get("session").cloned().unwrap_or_else(|| json!({}));
+    if !s.is_object() {
+        return Err(err(StatusCode::BAD_REQUEST, "session 必须是对象"));
+    }
+    let text = s.to_string();
+    // 队列最多存 1000 个 id，几十 KB；超过 256KB 一定不是正常现场
+    if text.len() > 256 * 1024 {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "session 过大"));
+    }
+    let ts = b.get("client_ts").and_then(|v| v.as_i64()).unwrap_or(0);
+    let dev: String = b
+        .get("device")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
+    let (text, ts, dev, at) = app.st.session_put(uid, &text, ts, &dev);
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    Ok(Json(json!({ "ok": true, "session": v, "client_ts": ts, "device": dev, "at": at })))
+}
+
 async fn stats(
     State(app): State<Arc<App>>,
     h: HeaderMap,
@@ -1477,7 +1517,7 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         .route("/api/stats/summary", get(stats_summary))
         .route("/api/stats/today", get(stats_today))
         .route("/api/stats/blob", get(stats_blob_get).put(stats_blob_put))
-        .route("/api/playlist", post(playlist_create))
+        .route("/api/session", get(session_get).put(session_put))        .route("/api/playlist", post(playlist_create))
         .route("/api/playlists", get(playlists_list))
         .route("/api/playlist/:id", patch(playlist_rename).delete(playlist_delete))
         .route("/api/playlist/:id/add", post(playlist_add))

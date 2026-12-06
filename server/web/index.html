@@ -1786,35 +1786,64 @@ try {
   }
 
   /* ================= 上次播放现场 =================
-     队列、当前第几首、播放到几分几秒、单曲/随机，都存 localStorage。
-     刷新或关掉浏览器再打开能回到原处（不自动出声，等用户点播放）。
-     曲库 id 会对不上就不还原，避免放出一堆空壳。 */
+     队列、当前第几首、播放到几分几秒、单曲/随机。
+     现场跟账号走、不跟浏览器走：本机写一份 localStorage（秒开），
+     同时 PUT 到服务端 /api/session。iOS 上「主屏 App」和 Safari 是两个独立
+     存储容器，localStorage 互不相通，只存本机就等于多端不互通。
+     冲突按 client_ts 比新旧，谁新用谁。 */
   const LS_SESS = 'fnm_sess';
-  let sessSavedAt = 0, sessRestored = false;
+  let sessSavedAt = 0, sessPushedAt = 0, sessRestored = false;
 
-  function saveSess(force) {
-    const now = Date.now();
-    if (!force && now - sessSavedAt < 2000) return;
-    if (!queue.length) return;
-    sessSavedAt = now;
-    try {
-      localStorage.setItem(LS_SESS, JSON.stringify({
-        ids: queue.map((s) => s.id).slice(0, 1000),
-        qi: qi,
-        t: act.currentTime || 0,
-        mode: mode,
-        shuffle: shuffleOn,
-        at: now
-      }));
-    } catch (e) {}
+  function sessSnapshot() {
+    return {
+      ids: queue.map((s) => s.id).slice(0, 1000),
+      qi: qi,
+      t: Math.round((act.currentTime || 0) * 10) / 10,
+      mode: mode,
+      shuffle: shuffleOn,
+      client_ts: Date.now()
+    };
   }
 
-  function restoreSess() {
-    if (sessRestored || queue.length) return;
-    let d = null;
-    try { d = JSON.parse(localStorage.getItem(LS_SESS) || 'null'); } catch (e) {}
-    if (!d || !Array.isArray(d.ids) || !d.ids.length || !songs.length) return;
+  function saveSess(force) {
+    if (!queue.length) return;
+    const now = Date.now();
+    if (!force && now - sessSavedAt < 2000) return;
+    sessSavedAt = now;
+    const d = sessSnapshot();
+    try { localStorage.setItem(LS_SESS, JSON.stringify(d)); } catch (e) {}
+    pushSess(d, force);
+  }
+
+  // 上传现场：切歌/暂停立刻推，播放中最多 5 秒一次，量很小
+  function pushSess(d, force) {
+    if (!token) return;
+    const now = Date.now();
+    if (!force && now - sessPushedAt < 5000) return;
+    sessPushedAt = now;
+    post('/api/session', { session: d, client_ts: d.client_ts, device: devId }, 'PUT').catch(() => {});
+  }
+
+  const sessTs = (d) => (d && (Number(d.client_ts) || Number(d.at) || 0)) || 0;
+
+  async function restoreSess() {
+    if (sessRestored || queue.length || !songs.length) return;
     sessRestored = true;
+    let local = null;
+    try { local = JSON.parse(localStorage.getItem(LS_SESS) || 'null'); } catch (e) {}
+    let remote = null;
+    try {
+      const r = await api('/api/session');
+      if (r && r.session && Array.isArray(r.session.ids) && r.session.ids.length) {
+        remote = Object.assign({}, r.session, { client_ts: Number(r.client_ts) || sessTs(r.session) });
+      }
+    } catch (e) {}
+    const pick = [local, remote].filter(Boolean).sort((a, b) => sessTs(b) - sessTs(a))[0];
+    if (!pick) return;
+    applySess(pick);
+  }
+
+  function applySess(d) {
     const byId = new Map(songs.map((s) => [s.id, s]));
     const arr = d.ids.map((id) => byId.get(id)).filter(Boolean);
     if (!arr.length) return;
@@ -1838,6 +1867,8 @@ try {
     });
     paintNow(queue[qi]);
     // 副标题保持正常的「歌手 · 专辑」，状态靠进度条停在原处 + 播放键表达
+    // 服务端那份胜出时，顺手落成本机缓存，下次秒开
+    try { localStorage.setItem(LS_SESS, JSON.stringify(d)); } catch (e) {}
   }
 
   function nextIndex() {
@@ -1968,7 +1999,22 @@ try {
   });
 
   // 关页面/切后台前把现场再落一次，防止最后两秒的进度丢
-  window.addEventListener('pagehide', () => saveSess(true));
+  // 关页面/切后台前把现场再落一次，防止最后两秒的进度丢
+  window.addEventListener('pagehide', () => {
+    saveSess(true);
+    // 普通 fetch 在页面销毁时会被打断，用 keepalive 补一枪，保证服务端那份也是最新的
+    if (queue.length && token) {
+      try {
+        const d = sessSnapshot();
+        fetch(withBase('/api/session'), {
+          method: 'PUT',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+          body: JSON.stringify({ session: d, client_ts: d.client_ts, device: devId })
+        }).catch(() => {});
+      } catch (e) {}
+    }
+  });
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveSess(true); });
 
   function renderQueue() {
@@ -2340,7 +2386,7 @@ try {
       $('#scanText').textContent = songs.length + ' 首';
       paintSyncText();
       paintLib();
-      restoreSess(); // 曲库到位了才还原上次的队列与进度
+      await restoreSess(); // 曲库到位了才还原上次的队列与进度（本机/服务端取新）
       if (force) doSearch($('#qSearch').value || '');
       pullPrefs(); // 界面偏好跟着账号走，不跟浏览器缓存走
     } catch (e) {

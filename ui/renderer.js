@@ -1536,6 +1536,21 @@ const SYNC = (function () {
     setInterval(() => { if (role === 'owner' && !audio.paused) push(true, false); }, 5000);
   }
 
+  /* ---------- 桌面歌词的时间轴 ----------
+     跟随态本机没出声，引擎位置是旧的（甚至是 0），桌面歌词窗口自己轮询
+     读到引擎位置就会和主窗推的锚点位置来回打架 —— 表现为歌词一行行乱跳。
+     所以由这里统一决定「这一秒该唱哪儿」，并且打上 sync 标记，
+     让 Rust 侧别再拿引擎位置覆盖。 */
+  function timeline() {
+    if (role === 'follow' && anchor) {
+      return { pos: posMs() / 1000, playing: !!anchor.playing };
+    }
+    if (role === 'owner' && audio.heardMs) {
+      return { pos: audio.heardMs() / 1000, playing: !audio.paused };
+    }
+    return null;
+  }
+
   return {
     init: init,
     isOwner: isOwner,
@@ -1543,6 +1558,7 @@ const SYNC = (function () {
     active: active,
     claiming: () => claiming,
     posMs: posMs,
+    timeline: timeline,
     takeOver: takeOver,
     playAsOwner: playAsOwner,
     onPlayState: onPlayState,
@@ -3357,9 +3373,12 @@ function tickLyric(force) {
       // 手动校准：主窗按歌曲 id 记住的偏移，桌面歌词也要跟着走，否则两边对不上
       const loff = (window.FNM && window.FNM.lyricOffset)
         ? (window.FNM.lyricOffset.get(LY.songId) || 0) : 0;
+      const tl = (typeof SYNC !== 'undefined' && SYNC.timeline) ? SYNC.timeline() : null;
       await invoke('dlyric_push', {
         ev: 'dlyric-tick',
-        payload: { pos: (audio.currentTime || 0) + loff, playing: !audio.paused }
+        payload: tl
+          ? { pos: tl.pos + loff, playing: tl.playing, sync: true }
+          : { pos: (audio.currentTime || 0) + loff, playing: !audio.paused }
       });
     } catch (e) {
       /* 窗口刚关掉时会报错，忽略 */

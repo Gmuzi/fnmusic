@@ -460,12 +460,24 @@ pub fn dlyric_push(app: AppHandle, ev: String, payload: Value) -> bool {
 #[tauri::command]
 pub fn dlyric_fetch(st: tauri::State<'_, std::sync::Mutex<crate::player::Player>>) -> Value {
     let mut s = snap_get();
-    let live = match st.lock() {
-        Ok(p) => {
-            let q = p.status();
-            Some((q.position, q.playing && !q.paused))
+    // 主窗口明确接管了时间轴（多端同步：跟随态本机不出声、位置由服务端锚点决定）时，
+    // 快照里的 tick 才是真值。这时候再拿引擎位置去覆盖，会出现
+    // 「锚点 60 秒 / 引擎 5 秒」两个位置每 150ms 交替，桌面歌词一行行乱跳。
+    let driven_by_main = s
+        .get("tick")
+        .and_then(|t| t.get("sync"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let live = if driven_by_main {
+        None
+    } else {
+        match st.lock() {
+            Ok(p) => {
+                let q = p.status();
+                Some((q.position, q.playing && !q.paused))
+            }
+            Err(_) => None,
         }
-        Err(_) => None,
     };
     if let Some((pos, playing)) = live {
         // live=true 表示这是引擎实时位置，前端按"精准对齐"处理

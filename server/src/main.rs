@@ -524,9 +524,13 @@ async fn session_beat(
     let epoch = b.get("epoch").and_then(|v| v.as_i64()).unwrap_or(-1);
     let pos = b.get("pos_ms").and_then(|v| v.as_i64()).unwrap_or(0);
     let playing = b.get("playing").and_then(|v| v.as_bool()).unwrap_or(true);
+    // 老客户端不带 song_id：保持锚点里原来那首，行为跟以前一样
+    let song = str_of(&b, "song_id");
+    let qi = b.get("qi").and_then(|v| v.as_i64());
+    let dur = b.get("dur_ms").and_then(|v| v.as_i64());
     let a = app
         .st
-        .anchor_beat(uid, &dev, epoch, pos, playing)
+        .anchor_beat(uid, &dev, epoch, pos, playing, &song, qi, dur)
         .map_err(|e| err(StatusCode::CONFLICT, &e))?;
     publish(&app, uid, &a);
     Ok(Json(json!({ "ok": true, "anchor": a, "server_ms": server_now_ms() })))

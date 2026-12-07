@@ -2551,7 +2551,12 @@ const SYNC = (function () {
     const now = Date.now();
     if (!force && now - beatAt < 5000) return;
     beatAt = now;
-    const body = { device: devId, epoch: epoch, pos_ms: playing ? heardMs() : posMs(), playing: !!playing };
+    // 带上当前这首：不带的话电脑端跟随会一直停在抢权那一刻的歌上
+    const s = queue[qi] || null;
+    const body = {
+      device: devId, epoch: epoch, pos_ms: playing ? heardMs() : posMs(), playing: !!playing,
+      song_id: s ? s.id : '', qi: qi, dur_ms: Math.round(durMs() || 0)
+    };
     try {
       const r = await api('/api/session/beat', { method: 'POST', body: JSON.stringify(body) });
       if (r && r.anchor) { anchor = r.anchor; epoch = r.anchor.epoch; }

@@ -172,9 +172,37 @@ pub async fn sync_ack(epoch: i64, pos_ms: i64, playing: bool) -> Value {
         .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))
 }
 
+/// 心跳：位置 + 「现在放的是哪首」。不带 song_id 时服务端保持原歌（老版本行为）。
+/// 带上是必须的：自动接歌后锚点不跟着换歌，另一端跟随就会一直画上一首。
 #[tauri::command]
-pub async fn sync_beat(epoch: i64, pos_ms: i64, playing: bool) -> Value {
-    let body = json!({ "device": "desktop", "epoch": epoch, "pos_ms": pos_ms, "playing": playing });
+pub async fn sync_beat(
+    epoch: i64,
+    pos_ms: i64,
+    playing: bool,
+    song_id: Option<String>,
+    qi: Option<i64>,
+    dur_ms: Option<i64>,
+) -> Value {
+    let mut body = json!({ "device": "desktop", "epoch": epoch, "pos_ms": pos_ms, "playing": playing });
+    if let Some(s) = song_id {
+        if !s.is_empty() {
+            if let Some(o) = body.as_object_mut() {
+                o.insert("song_id".into(), json!(s));
+            }
+        }
+    }
+    if let (Some(q), true) = (qi, true) {
+        if let Some(o) = body.as_object_mut() {
+            o.insert("qi".into(), json!(q));
+        }
+    }
+    if let Some(d) = dur_ms {
+        if d > 0 {
+            if let Some(o) = body.as_object_mut() {
+                o.insert("dur_ms".into(), json!(d));
+            }
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || post_json("/api/session/beat", body))
         .await
         .unwrap_or_else(|e| json!({ "ok": false, "message": format!("线程异常：{}", e) }))

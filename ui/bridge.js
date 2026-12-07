@@ -54,7 +54,12 @@
     syncAnchor: () => invoke('sync_anchor'),
     syncClaim: (a) => invoke('sync_claim', a),
     syncAck: (epoch, posMs, playing) => invoke('sync_ack', { epoch, posMs, playing: !!playing }),
-    syncBeat: (epoch, posMs, playing) => invoke('sync_beat', { epoch, posMs, playing: !!playing }),
+    syncBeat: (epoch, posMs, playing, songId, qi, durMs) => invoke('sync_beat', {
+      epoch, posMs, playing: !!playing,
+      songId: songId || null,
+      qi: (qi === null || qi === undefined) ? null : qi,
+      durMs: (durMs === null || durMs === undefined) ? null : durMs
+    }),
     syncRelease: (epoch) => invoke('sync_release', { epoch }),
     syncStreamStart: () => invoke('sync_stream_start'),
     syncStreamStop: () => invoke('sync_stream_stop'),

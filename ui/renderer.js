@@ -1429,20 +1429,50 @@ const SYNC = (function () {
   }
 
   /* ---------- 上报：离散动作立刻写，自然播放 5 秒一次 ---------- */
+  const songClaimed = new Set();   // 已经为哪几首补过 claim（老镜像兜底，避免反复 bump epoch）
   async function push(playing, force) {
     if (role !== 'owner' || !api.syncBeat) return;
     const now = Date.now();
     if (!force && now - beatAt < 5000) return;
     beatAt = now;
     const pos = Math.round(playing ? heardMs() : posMs());
+    // 心跳要带上「现在放的是哪首」：自动接歌之后不带上，服务端锚点会一直停在
+    // 抢权那一刻那首，另一端跟随就一直在画上一首（实测：电脑放一生何求，网页显示千千阙歌）
+    const song = state.queue[state.idx] || null;
     try {
-      const r = await api.syncBeat(epoch, pos, !!playing);
+      const r = await api.syncBeat(epoch, pos, !!playing,
+        song ? song.id : '', state.idx, Math.round(durMs() || 0));
       if (r && r.ok === false) {
         const msg = String(r.message || '');
         if (msg.indexOf('epoch') >= 0 || msg.indexOf('owner') >= 0) {
           role = 'idle';
           refreshAnchor();
         }
+      } else if (r && r.anchor && song && r.anchor.song_id !== song.id && !songClaimed.has(song.id)) {
+        // 服务端还是老镜像（beat 只认位置，带的 song_id 被忽略）：锚点里的歌没换过来。
+        // 补一次 claim 把这首歌报上去 —— 每首歌只补一次，不会每 5 秒 bump epoch。
+        songClaimed.add(song.id);
+        resyncSong();
+      }
+    } catch (e) {}
+  }
+
+  async function resyncSong() {
+    if (role !== 'owner' || !api.syncClaim) return;
+    const song = state.queue[state.idx] || null;
+    if (!song) return;
+    try {
+      const r = await api.syncClaim({
+        expectEpoch: epoch, songId: song.id, qi: state.idx,
+        posMs: Math.round(posMs()), durMs: Math.round(durMs() || 0),
+        mode: state.mode, shuffle: state.mode === 'shuffle',
+        ids: state.queue.map((x) => x && x.id).filter(Boolean).slice(0, 1000)
+      });
+      if (r && r.ok !== false && r.anchor) {
+        anchor = r.anchor;
+        epoch = r.anchor.epoch;
+        // claim 之后 playing 会被置回 false，得再确认一次才有人跟
+        setTimeout(() => push(true, true), 200);
       }
     } catch (e) {}
   }

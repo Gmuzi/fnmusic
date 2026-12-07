@@ -1138,12 +1138,50 @@ impl Store {
     }
 
     /// owner 心跳：每 5 秒一次，顺带把可听位置刷新成新锚点（吸收晶振漂移）
-    pub fn anchor_beat(&self, uid: i64, dev: &str, epoch: i64, pos_ms: i64, playing: bool) -> Result<Value, String> {
+    ///
+    /// 心跳必须带上「现在放的是哪首」。以前只带位置，song_id 就永远停在抢权那一刻：
+    /// 电脑自动接歌一路往后走，锚点还是老歌，网页跟着画的就是上一首的封面和歌名
+    /// （实测症状：电脑放《一生何求》，网页显示《千千阙歌》）。
+    /// 换歌时先把上一首的收听落账（位置推到尾部=听过），再换 song_id 和 play_id，
+    /// 这样自动接歌的每一首也都能进 play_marks / 次数统计。
+    pub fn anchor_beat(
+        &self,
+        uid: i64,
+        dev: &str,
+        epoch: i64,
+        pos_ms: i64,
+        playing: bool,
+        song_id: &str,
+        qi: Option<i64>,
+        dur_ms: Option<i64>,
+    ) -> Result<Value, String> {
         let now = now_ms();
         let c = self.db.lock().unwrap();
         let mut cur = self.anchor_locked(&c, uid);
         if cur.get("owner").and_then(|x| x.as_str()) != Some(dev) || Self::num(&cur, "epoch") != epoch {
             return Err("不是当前 owner 或 epoch 已变".into());
+        }
+        let cur_song = Self::s_of(&cur, "song_id").to_string();
+        if !song_id.is_empty() && song_id != cur_song {
+            let d = Self::num(&cur, "dur_ms");
+            if d > 0 {
+                cur["pos_ms"] = json!(d);
+            }
+            cur["playing"] = json!(true);
+            self.play_count_inner(&c, uid, dev, &cur);
+            cur["song_id"] = json!(song_id);
+            cur["play_id"] = json!(play_id_for(song_id, now));
+            if let Some(q) = qi {
+                cur["qi"] = json!(q.max(0));
+            }
+            cur["dur_ms"] = json!(dur_ms.filter(|x| *x > 0).unwrap_or(0));
+        } else if let Some(q) = qi {
+            cur["qi"] = json!(q.max(0));
+        }
+        if let Some(d) = dur_ms {
+            if d > 0 {
+                cur["dur_ms"] = json!(d);
+            }
         }
         cur["pos_ms"] = json!(pos_ms.max(0));
         cur["server_ms"] = json!(now);

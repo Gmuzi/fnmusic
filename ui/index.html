@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="account.css" />
     <link rel="stylesheet" href="appearance.css" />
     <link rel="stylesheet" href="browse.css" />
+    <link rel="stylesheet" href="queue.css" />
 <link rel="stylesheet" href="mobile.css" />
 </head>
 <body>
@@ -332,6 +333,17 @@
         </div>
       </div>
     </section>
+
+    <!-- 播放队列抽屉（点播放条的 ≡ 打开） -->
+    <aside class="queue-panel hidden" id="queuePanel" aria-label="播放队列">
+      <div class="qp-head">
+        <span class="qp-title">播放队列</span>
+        <span class="qp-meta" id="qpMeta"></span>
+        <button class="qp-close" id="qpClose" title="收起">✕</button>
+      </div>
+      <div class="qp-note hidden" id="qpNote"></div>
+      <div class="qp-list" id="qpList"></div>
+    </aside>
   </div>
 
   <!-- 底部播放条 -->
@@ -367,6 +379,7 @@
     </div>
 
     <div class="player-right">
+      <button class="ctrl small" id="btnQueue" title="播放队列"></button>
       <button class="ctrl small" id="btnLyric" title="歌词（Ctrl+L）"></button>
       <button class="ctrl small" id="btnMode" title="播放模式"></button>
       <button class="ctrl small" id="btnMute" title="静音"></button>
@@ -395,5 +408,6 @@
   <script src="account.js"></script>
   <script src="appearance.js"></script>
   <script src="browse.js"></script>
+  <script src="queue.js"></script>
 </body>
 </html>

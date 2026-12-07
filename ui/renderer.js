@@ -74,7 +74,8 @@ const ICON = {
   volHigh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5.5L6.8 9H3.4v6h3.4L11 18.5z" fill="currentColor" stroke="none"/><path d="M14.8 9.2a4.4 4.4 0 0 1 0 5.6"/><path d="M17.6 6.4a8.2 8.2 0 0 1 0 11.2"/></svg>',
   volMute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5.5L6.8 9H3.4v6h3.4L11 18.5z" fill="currentColor" stroke="none"/><path d="M15 9.5l5.5 5.5"/><path d="M20.5 9.5L15 15"/></svg>',
   heart: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.4l-1.3-1.2C6.1 14.9 3.4 12.5 3.4 9.5A4.7 4.7 0 0 1 8.1 4.8c1.6 0 3.1.75 3.9 1.95.8-1.2 2.3-1.95 3.9-1.95a4.7 4.7 0 0 1 4.7 4.7c0 3-2.7 5.4-7.3 9.7l-1.3 1.2z"/></svg>',
-  dlyric: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="5.6" width="18.4" height="12.8" rx="3.2"/><path d="M6.6 10.2h6.2"/><path d="M6.6 13.9h9.6"/><path d="M16.2 10.2h1.4"/></svg>'
+  dlyric: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="5.6" width="18.4" height="12.8" rx="3.2"/><path d="M6.6 10.2h6.2"/><path d="M6.6 13.9h9.6"/><path d="M16.2 10.2h1.4"/></svg>',
+  queue: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h13"/><path d="M3.5 12h13"/><path d="M3.5 17.5h8"/><path d="M19 8.6v8"/><circle cx="17.3" cy="16.9" r="1.7"/><path d="M19 8.6l2.4-.6"/></svg>'
 };
 
 function volIsMute() {
@@ -92,6 +93,8 @@ function paintIcons() {
   $('#btnMute').title = volIsMute() ? '取消静音' : '静音';
   const dlBtn = $('#btnDlyric');
   if (dlBtn) dlBtn.innerHTML = ICON.dlyric;
+  const qBtn = $('#btnQueue');
+  if (qBtn) { qBtn.innerHTML = ICON.queue; qBtn.title = '播放队列'; }
   $('#volumeFill').style.width = (audio.muted ? 0 : audio.volume * 100) + '%';
 }
 
@@ -151,6 +154,10 @@ function queueNext(song) {
     if (dup < at) at -= 1;
   }
   state.queue.splice(Math.min(Math.max(0, at), state.queue.length), 0, song);
+  // 随机模式下 pickNextIdx 是摇出来的，光插进来轮不到它。
+  // 这里记一个「必须下一首」，pickNextIdx 优先认它，播到就作废。
+  pinnedNext = song.id;
+  pickFor = -1;
   // 关键一步：无缝接歌时后端已经把"原来的下一首"预载好了，光改前端队列没用，
   // 声音还是会走到旧的那首。插完必须按新队列重算一次预载，下一首才真的变。
   try { seamlessNext(); } catch (e) { /* 预载失败不影响队列本身 */ }
@@ -191,6 +198,21 @@ function queueAppend(song) {
   }
   state.queue.push(song);
   toast('已加入播放列表');
+}
+
+/* 从队列里移除一首（播放条「播放队列」抽屉用）。
+   队列一改，「下一首」就变了，必须按新队列重算预载，
+   否则后端缓冲里还是旧的下一首，界面和声音会对不上（同 queueNext 的坑）。 */
+function queueRemoveAt(i) {
+  const q = state.queue;
+  if (!q.length || i < 0 || i >= q.length) return { ok: false, message: '队列里没有这一首' };
+  if (i === state.idx) return { ok: false, message: '正在播的这首先切走再删' };
+  const song = q[i];
+  q.splice(i, 1);
+  if (i < state.idx) state.idx -= 1;
+  if (state.idx >= q.length) state.idx = q.length - 1;
+  try { seamlessNext(); } catch (e) { /* 预载失败不影响队列 */ }
+  return { ok: true, title: (song && (song.title || song.fileName)) || '' };
 }
 
 // 收藏/取消收藏任意一首（不只是正在放的那首）
@@ -952,6 +974,8 @@ function playAt(index, queue, opts) {
   state.idx = index;
   const song = state.queue[index];
   if (!song) return;
+  // 「下一首播放」的钉子只值一次：不管这首是不是它，播到这儿就作废
+  pinnedNext = '';
   if (!(opts && opts.noHist)) histPush(song);
   try { invoke('js_note', { msg: 'PLAYAT idx=' + index + ' title=' + song.title + ' id=' + song.id }); } catch (e) {}
 
@@ -1802,6 +1826,8 @@ function togglePlay() {
 let recentBlocked = new Set();
 let recentMap = new Map();   // id -> 最近一次听到的时间戳，用来在「全被挡住」时挑最早播过的
 let recentBlockedAt = 0;
+/* 右键「下一首播放」钉住的那首：随机模式下必须优先认它，播到就清空 */
+let pinnedNext = '';
 function curNoRepeat() {
   const ui = (state.cfg && state.cfg.ui) || {};
   const v = Number(ui.noRepeatHours);
@@ -1834,6 +1860,16 @@ function pickNextIdx() {
   if (!q.length) return -1;
   const tag = pickTagNow();
   if (pickFor === state.idx && pickTag === tag && pickIdx >= 0 && pickIdx < q.length) return pickIdx;
+
+  // 钉住的「下一首」优先：随机模式摇出来的那首不会正好是你插的这首
+  const pinIdx = pinnedNext ? q.findIndex((s) => s && s.id === pinnedNext) : -1;
+  if (pinIdx >= 0 && pinIdx !== state.idx) {
+    pickFor = state.idx;
+    pickIdx = pinIdx;
+    pickTag = pickTagNow();
+    return pinIdx;
+  }
+  pinnedNext = '';
 
   let idx = -1;
   const cands = [];
@@ -2169,6 +2205,7 @@ function onHandoff() {
     song = state.queue[idx];
   }
   preloadIdx = null;
+  pinnedNext = '';
   if (!song) return;
   try { invoke('js_note', { msg: 'HANDOFF idx=' + idx + ' title=' + song.title + ' prevIdx=' + state.idx }); } catch (e) {}
   // 无缝交接不走 playAt，历史得在这里补一条，否则「上一曲」会跳过这首
@@ -2773,6 +2810,18 @@ window.FNM.ctx = {
   playAt: playAt,
   queueNext: queueNext,
   queueAppend: queueAppend,
+  queueRemoveAt: queueRemoveAt,
+  // 播放队列抽屉：next 取自 pickNextIdx，和无缝接歌预载用的是同一份缓存，
+  // 所以抽屉里标「下一首」的那首，就是后端已经缓好的那首
+  queueState: function () {
+    return {
+      list: state.queue,
+      idx: state.idx,
+      mode: state.mode,
+      next: pickNextIdx(),
+      gapless: window.__fnmGapless !== false,
+    };
+  },
   toggleFavSong: toggleFavSong,
   showFilter: showFilter,
   openCollection: openCollection,

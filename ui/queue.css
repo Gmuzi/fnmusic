@@ -1,0 +1,91 @@
+/* 播放队列抽屉 —— 只作用于 #queuePanel，配色沿用主题变量 */
+
+.queue-panel {
+  position: absolute; right: 16px; bottom: 14px; z-index: 40;
+  width: 342px; max-width: calc(100% - 32px);
+  max-height: min(520px, calc(100% - 28px));
+  display: flex; flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 40px rgba(16, 24, 40, .22);
+  backdrop-filter: blur(18px);
+  overflow: hidden;
+  animation: qpIn .18s ease;
+}
+@keyframes qpIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+.qp-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.qp-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.qp-meta { font-size: 11.5px; color: var(--text-3); margin-left: auto; }
+.qp-close {
+  width: 22px; height: 22px; border-radius: 11px;
+  background: transparent; border: 0;
+  color: var(--text-3); font-size: 12px; line-height: 1;
+  transition: .15s;
+}
+.qp-close:hover { background: var(--hover); color: var(--text); }
+
+.qp-note {
+  padding: 8px 14px 6px;
+  font-size: 11.5px; color: var(--text-3); line-height: 1.5;
+}
+
+.qp-list { flex: 1; overflow-y: auto; padding: 4px 6px 10px; }
+
+.qp-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 8px; border-radius: 9px;
+  cursor: pointer; transition: background .12s;
+}
+.qp-row:hover { background: var(--hover); }
+.qp-row.on { background: var(--accent-l); cursor: default; }
+.qp-row.on .qp-title { color: var(--accent-d); font-weight: 700; }
+
+.qp-tag {
+  flex: 0 0 auto; min-width: 34px;
+  font-size: 11px; color: var(--text-3); text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.qp-row.on .qp-tag { color: var(--accent-d); font-weight: 700; }
+.qp-tag.is-next {
+  color: var(--accent-d); font-weight: 700;
+  background: var(--accent-l); border-radius: 7px; padding: 2px 5px;
+}
+
+.qp-main { min-width: 0; flex: 1; }
+.qp-title {
+  font-size: 12.8px; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qp-sub {
+  margin-top: 2px; font-size: 11px; color: var(--text-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.qp-del {
+  flex: 0 0 auto; width: 22px; height: 22px; border-radius: 11px;
+  background: transparent; border: 0;
+  color: var(--text-3); font-size: 11px; line-height: 1;
+  opacity: 0; transition: .15s;
+}
+.qp-row:hover .qp-del { opacity: 1; }
+.qp-del:hover { background: rgba(232, 76, 61, .12); color: #e84c3d; }
+
+.qp-empty { padding: 26px 12px; text-align: center; font-size: 12.5px; color: var(--text-3); }
+
+/* 深色主题：面板底是半透明玻璃，主区又是深色，不压亮的话两块糊在一起看不清边界 */
+body[data-theme="night"] .queue-panel {
+  background: #1a1c25;
+  border-color: rgba(255, 255, 255, .10);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, .55);
+}
+body[data-theme="night"] .qp-head { border-bottom-color: rgba(255, 255, 255, .08); }
+body[data-theme="night"] .qp-del:hover { background: rgba(232, 76, 61, .22); }
+
+/* 播放条上的「队列」按钮激活态 */
+.ctrl.small.on { color: var(--accent); }

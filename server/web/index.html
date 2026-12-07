@@ -281,13 +281,16 @@ try {
   .splay svg{width:22px; height:22px; fill:currentColor}
   .qhead{display:flex; align-items:center; gap:8px; margin:16px 0 6px; font-size:11px; letter-spacing:1.5px; color:#a08a72}
   .queue{flex:1; overflow-y:auto; border-top:1px solid rgba(255,246,235,.1); max-height:30vh}
-  .qrow{display:flex; align-items:center; gap:10px; padding:9px 4px; border-radius:8px; cursor:pointer}
+  .qrow{display:flex; align-items:center; gap:10px; padding:9px 12px; border-radius:8px; cursor:pointer; position:relative; width:100%; box-sizing:border-box}
   .qrow.on{background:rgba(223,106,51,.16)}
   .qrow .qi{width:20px; font-size:10.5px; color:#a08a72; text-align:center; flex:none}
   .qrow.on .qi{color:var(--accent)}
   .qrow .qm{flex:1; min-width:0}
   .qrow .qt{font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
   .qrow .qa{font-size:10.5px; color:#a08a72; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.qrow.next{background:rgba(223,106,51,.08); padding-right:62px}
+.qrow .qnx{position:absolute; right:12px; top:50%; transform:translateY(-50%); font-size:9.5px; line-height:1; color:#fff; background:var(--accent); border-radius:5px; padding:3px 5px; letter-spacing:.5px}
+.qnote{font-size:10.5px; line-height:1.5; color:#8d7963; padding:0 2px 7px}
 
   /* ---- 发现页 ---- */
   .discover-head{padding:6px 4px 18px}
@@ -961,6 +964,7 @@ try {
       <button class="sctrl line" id="shLyric" title="歌词"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h14"/></svg></button>
     </div>
     <div class="qhead"><span>播放队列</span><span id="qCnt" style="color:#7d6a58"></span></div>
+    <div class="qnote" id="qNote"></div>
     <div class="queue" id="queue"></div>
   </div>
 </div>
@@ -3436,18 +3440,36 @@ const SYNC = (function () {
     const badge = $('#qBadge');
     if (queue.length) { badge.style.display = 'flex'; badge.textContent = String(queue.length); }
     else badge.style.display = 'none';
+
+    // 「下一首」和桌面端同一份真相源：pickNextIndex 的缓存就是 preloadNext 用的那个，
+    // 所以标出来的这首就是已经预载好的那首，不会说的和放的不一样
+    const nx = queue.length ? pickNextIndex() : -1;
+    const note = $('#qNote');
+    if (note) {
+      const hh = curNoRepeat();
+      note.textContent = !queue.length ? ''
+        : mode === 'single' ? '单曲循环：这一首放完会重头再放，不会往下走'
+        : shuffleOn ? '随机：只有标「下一首」的那首是定死的，再往后每次切歌才摇；下面的顺序仅供参考'
+        : '列表循环：按队列顺序走' + (hh ? '，' + hh + ' 小时内听过的会自动跳过' : '');
+    }
+
     const box = $('#queue');
     if (!queue.length) { box.innerHTML = '<div class="empty" style="color:#7d6a58">还没有播放列表</div>'; return; }
     const frag = document.createDocumentFragment();
     queue.forEach((s, i) => {
+      const isNext = i === nx && i !== qi;
       const r = document.createElement('div');
-      r.className = 'qrow' + (i === qi ? ' on' : '');
+      r.className = 'qrow' + (i === qi ? ' on' : '') + (isNext ? ' next' : '');
       const n = document.createElement('div'); n.className = 'qi'; n.textContent = String(i + 1);
       const m = document.createElement('div'); m.className = 'qm';
       const t = document.createElement('div'); t.className = 'qt'; t.textContent = s.title || s.file_name;
       const a = document.createElement('div'); a.className = 'qa'; a.textContent = s.artist || '未知歌手';
       m.appendChild(t); m.appendChild(a);
       r.appendChild(n); r.appendChild(m);
+      if (isNext) {
+        const b = document.createElement('div'); b.className = 'qnx'; b.textContent = '下一首';
+        r.appendChild(b);
+      }
       r.addEventListener('click', () => { qi = i; startTrack(); });
       frag.appendChild(r);
     });
@@ -3541,8 +3563,20 @@ const SYNC = (function () {
   if (sheetAdd) sheetAdd.addEventListener('click', () => { const s = queue[qi]; if (s) openPicker(s.id); });
 
   function paintMode() { $('#shMode').style.color = mode === 'single' ? '#e57840' : ''; }
-  $('#shMode').addEventListener('click', () => { mode = mode === 'single' ? 'list' : 'single'; paintMode(); saveSess(true); });
-  $('#shShuffle').addEventListener('click', () => { shuffleOn = !shuffleOn; $('#shShuffle').style.color = shuffleOn ? '#e57840' : ''; saveSess(true); });
+  $('#shMode').addEventListener('click', () => {
+    mode = mode === 'single' ? 'list' : 'single'; paintMode(); saveSess(true);
+    pickFor = -1; pickIdx = -1; pickTag = '';
+    try { preloadNext(); } catch (e) {}
+    renderQueue();
+  });
+  $('#shShuffle').addEventListener('click', () => {
+    shuffleOn = !shuffleOn; $('#shShuffle').style.color = shuffleOn ? '#e57840' : '';
+    saveSess(true);
+    // 切换随机就等于换了「下一首」的算法，旧缓存必须作废，否则标记的还是上一套的结果
+    pickFor = -1; pickIdx = -1; pickTag = '';
+    try { preloadNext(); } catch (e) {}
+    renderQueue();
+  });
 
   function openSheet() { renderQueue(); $('#sheet').classList.add('show'); }
 

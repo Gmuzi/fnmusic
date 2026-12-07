@@ -151,6 +151,9 @@ function queueNext(song) {
   const dup = state.queue.findIndex((s) => s.id === song.id);
   if (dup >= 0) {
     state.queue.splice(dup, 1);
+    // 摘掉的那首如果在当前歌前面，当前歌的下标会整体左移一位；
+    // 不改 state.idx 的话界面会把正在播的这首认成别的歌（下一首也就跟着错位）
+    if (dup < state.idx) state.idx -= 1;
     if (dup < at) at -= 1;
   }
   state.queue.splice(Math.min(Math.max(0, at), state.queue.length), 0, song);

@@ -37,7 +37,7 @@ pub fn cfg_save(payload: Value) -> Value {
     if let Some(src) = payload.get("ui").and_then(|v| v.as_object()) {
         if let Some(dst) = ui.as_object_mut() {
             for (k, v) in src {
-                if k == "dlyric" || k == "gapless" || k == "uiAt" {
+                if k == "dlyric" || k == "gapless" || k == "gaplessMode" || k == "uiAt" {
                     continue;
                 }
                 dst.insert(k.clone(), v.clone());
@@ -319,23 +319,45 @@ pub fn player_mute(st: State<'_, Mutex<player::Player>>, m: bool) {
     }
 }
 
-/// 无缝切歌开关：`on` 不传 = 只查询；传了就设值并落盘（config.ui.gapless）。
-/// 落盘是为了关机重启后保持上次选择，不想每次开软件都点一遍。
+/// 无缝切歌三态：mode = "off" / "hard" / "fade"；不传参数 = 只查询。
+/// `on` 是老接口（云端账号同步的 gapless 布尔还在用）：true→fade、false→off。
+/// 落盘到 config.ui.gaplessMode（另写一份 gapless 布尔给老逻辑读），
+/// 这样关机重启后保持上次选择，不用每次开软件都点一遍。
 #[tauri::command]
-pub fn player_gapless(on: Option<bool>) -> Value {
+pub fn player_gapless(on: Option<bool>, mode: Option<String>) -> Value {
     let mut cfg = cfg::read();
-    let cur = cfg
+    let cur_on = cfg
         .ui
         .get("gapless")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    let val = match on {
-        Some(v) => {
+    let cur_mode = cfg
+        .ui
+        .get("gaplessMode")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| if cur_on { "fade".into() } else { "off".into() });
+
+    let want: Option<&str> = match (mode.as_deref(), on) {
+        (Some(m), _) => Some(match m {
+            "off" => "off",
+            "hard" => "hard",
+            _ => "fade",
+        }),
+        (None, Some(true)) => Some("fade"),
+        (None, Some(false)) => Some("off"),
+        (None, None) => None,
+    };
+
+    let out_mode = match want {
+        Some(m) => {
             if !cfg.ui.is_object() {
                 cfg.ui = json!({});
             }
             if let Some(obj) = cfg.ui.as_object_mut() {
-                obj.insert("gapless".into(), json!(v));
+                obj.insert("gaplessMode".into(), json!(m));
+                // 老布尔同步写一份：关掉=关，硬接/淡化都算"在无缝"
+                obj.insert("gapless".into(), json!(m != "off"));
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
@@ -343,19 +365,30 @@ pub fn player_gapless(on: Option<bool>) -> Value {
                 obj.insert("uiAt".into(), json!(now));
             }
             let _ = cfg::write(&cfg);
-            v
+            m.to_string()
         }
-        None => cur,
+        None => cur_mode,
     };
-    player::set_gapless(val);
-    json!({ "ok": true, "on": val })
+
+    let v = player::set_switch_mode(match out_mode.as_str() {
+        "off" => player::SW_OFF,
+        "hard" => player::SW_HARD,
+        _ => player::SW_FADE,
+    });
+    let name = match v {
+        player::SW_OFF => "off",
+        player::SW_HARD => "hard",
+        _ => "fade",
+    };
+    json!({ "ok": true, "on": v != player::SW_OFF, "mode": name })
 }
 
-/// 交叉淡化时长：前端按两首歌的过渡评分下发（毫秒），1200~12000 之间夹住
+/// 交叉淡化时长：前端按两首歌的过渡评分下发（毫秒），0~12000 之间夹住。
+/// 0 是合法的：硬接模式完全不淡化，靠它把淡化段关掉。
 #[tauri::command]
 pub fn player_fade(ms: u32) -> Value {
     player::set_fade_ms(ms);
-    json!({ "ok": true, "ms": ms.clamp(1200, 12000) })
+    json!({ "ok": true, "ms": ms.min(12000) })
 }
 
 #[tauri::command]

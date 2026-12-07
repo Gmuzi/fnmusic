@@ -20,20 +20,42 @@ pub fn md5_16(s: &str) -> String {
 // ---------------------------------------------------------------------------
 // 无缝切歌开关
 // ---------------------------------------------------------------------------
-/// 无缝切歌（预载下一首 + 尾部交叉淡化）的运行时开关。
+/// 无缝切歌（预载下一首 + 收尾交接）的运行时开关。
 /// 播放条上的按钮改它，引擎循环每圈读一次，无需重启播放。
 /// 关掉之后行为退化成"一首放完再开下一首"，中间会有 NAS 取流的空档。
-static GAPLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// 三种接法：0 关 / 1 硬接 / 2 交叉淡化。
+/// 硬接 = 下一首提前静音起好，到「尾部静音起点」那一刻直接换成满音量，
+/// 两首不重叠、也没有取流空档；淡化 = 两首叠着过去。
+static SWITCH_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+pub const SW_OFF: u8 = 0;
+pub const SW_HARD: u8 = 1;
+pub const SW_FADE: u8 = 2;
 
-pub fn set_gapless(on: bool) {
-    GAPLESS.store(on, std::sync::atomic::Ordering::Relaxed);
+pub fn set_switch_mode(m: u8) -> u8 {
+    let v = match m {
+        SW_OFF => SW_OFF,
+        SW_HARD => SW_HARD,
+        _ => SW_FADE,
+    };
+    SWITCH_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
+    v
 }
 
-// 交叉淡化时长（毫秒）：前端按两首歌的过渡评分下发，音频线程只读
+pub fn switch_mode() -> u8 {
+    SWITCH_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 老接口：true 当成淡化，false 当成关（跨设备同步的 gapless 布尔还走这里）
+pub fn set_gapless(on: bool) {
+    set_switch_mode(if on { SW_FADE } else { SW_OFF });
+}
+
+// 交叉淡化时长（毫秒）：前端按两首歌的过渡评分下发，音频线程只读。
+// 下限放到 0：0 表示「不要淡化」，硬接模式靠这一档。
 static FADE_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3200);
 
 pub fn set_fade_ms(ms: u32) {
-    FADE_MS.store(ms.clamp(1200, 12000), std::sync::atomic::Ordering::Relaxed);
+    FADE_MS.store(ms.min(12000), std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn fade_secs() -> f64 {
@@ -41,7 +63,7 @@ pub fn fade_secs() -> f64 {
 }
 
 pub fn gapless() -> bool {
-    GAPLESS.load(std::sync::atomic::Ordering::Relaxed)
+    switch_mode() != SW_OFF
 }
 
 // ---------------------------------------------------------------------------
@@ -691,6 +713,12 @@ struct Engine {
     fading: Option<Sink>,
     fade_t0: Option<Instant>,
     fade_len: f64,
+    /// 硬接：已提前建好、处于暂停状态的下一首 Sink（静音待命，不消耗播放进度）
+    pending_sink: Option<Sink>,
+    /// 硬接待命那首的 (src, 时长)
+    pending_meta: Option<(String, f64)>,
+    /// 硬接的换手时刻（当前曲目时间轴上，= 时长 - 尾部静音）
+    pending_at: Option<f64>,
     /// 上一次预载连接尝试失败的时刻：失败不放弃，隔一会儿再试，别一失败就整首没无缝
     pre_retry: Option<Instant>,
     /// 「用户要的是暂停」这个意图。Sink 的暂停是异步生效的（建 Sink 那一刻
@@ -712,6 +740,16 @@ impl Engine {
         if let Some(s) = self.sink.take() {
             s.stop();
         }
+        // 换歌/停止时，待命的下一首和还没走完的淡出旧首一起作废，否则会自己响起来
+        if let Some(s) = self.pending_sink.take() {
+            s.stop();
+        }
+        self.pending_meta = None;
+        self.pending_at = None;
+        if let Some(s) = self.fading.take() {
+            s.stop();
+        }
+        self.fade_t0 = None;
         // 换了歌，之前排进队列的下一首必须一起作废，否则会串到新歌后面
         self.queued = None;
         self.queue_at = 0.0;
@@ -896,6 +934,9 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
         fading: None,
         fade_t0: None,
         fade_len: 1.2,
+        pending_sink: None,
+        pending_meta: None,
+        pending_at: None,
         pre_retry: None,
         want_pause: false,
     };
@@ -1252,6 +1293,9 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
             if s.empty()
                 && eng.started.is_some()
                 && eng.queued.is_none()
+                // 硬接的下一首已经在待命：这一刻只是交接点，不是播完。
+                // 否则前端会先收到 ended、推一格队列并重开一首，正好把硬接废掉。
+                && eng.pending_at.is_none()
                 && eng.position() >= eng.duration - 1.5
             {
                 finished = true;
@@ -1326,60 +1370,90 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
                 }
             }
         }
-        // ===== 交叉淡化无缝切歌 =====
-        // 切换点 eff = 时长 - 尾部静音；在 eff 之前 fade 秒就同时做两件事：
-        // 下一首以 0 音量起播、等功率淡入，当前这首等功率淡出。
-        // 这样既不会在尾部静音里干等，也不会硬切进下一首很轻的前奏——两首是叠着过去的。
+        // ===== 收尾交接（三种接法） =====
+        // 切换点 eff = 时长 - 尾部静音。两种做法都提前 1.2 秒把下一首建好，
+        // 所以「歌放完」和「下一首出声」之间没有取流空档：
+        //   淡化：新曲 0 音量起播、等功率淡入，旧曲淡出，两首叠着过去；
+        //   硬接：新曲建好但先暂停、静音待命，到 eff 那一刻换成满音量、旧曲立刻停。
         // 淡化时长由前端按两首的过渡评分下发（mix_plan），没下发时退回 3.2 秒。
         let fade = fade_secs();
-        // 开关关掉时把「已经预载好的下一首」丢掉：否则关掉之后仍会悄悄交叉淡化一次
-        if !gapless() {
+        let sw = switch_mode();
+        // 关掉时把「已经预载好的下一首」丢掉：否则关掉之后仍会悄悄交接一次
+        if sw == SW_OFF {
             eng.preload = None;
             eng.prepared = None;
+            if let Some(s) = eng.pending_sink.take() {
+                s.stop();
+            }
+            eng.pending_meta = None;
+            eng.pending_at = None;
         }
-        if gapless() && eng.prepared.is_some() && eng.started.is_some() && eng.fade_t0.is_none() && eng.duration > 4.0 {
+        // 提前量：淡化按淡化时长，硬接固定 1.2 秒（够把解码器建好并预灌缓冲）
+        let pre = if sw == SW_HARD { 1.2 } else { fade.max(1.2) };
+        if sw != SW_OFF
+            && eng.prepared.is_some()
+            && eng.started.is_some()
+            && eng.fade_t0.is_none()
+            && eng.pending_at.is_none()
+            && eng.duration > 4.0
+        {
             let tail = crate::tail::of(&eng.src);
             let eff = (eng.duration - tail).max(0.8);
             let remain = eff - eng.position();
-            if remain <= fade {
+            if remain <= pre {
                 if let Some((ps, r, t, e)) = eng.prepared.take() {
                     match SymphoniaSource::open(r, t, e.as_deref(), 0.0) {
                         Ok((source, ndur)) => match Sink::try_new(&eng.handle) {
                             Ok(sink) => {
                                 sink.set_volume(0.0);
                                 sink.append(crate::audio::BufferedSource::new(source));
-                                if let Some(old) = eng.sink.take() {
-                                    eng.fading = Some(old);
+                                if sw == SW_HARD {
+                                    // 硬接：先暂停，别让它在静音里把前 1.2 秒偷偷放掉
+                                    sink.pause();
+                                    eng.pending_sink = Some(sink);
+                                    eng.pending_meta = Some((ps.clone(), ndur));
+                                    eng.pending_at = Some(eff);
+                                    crate::tail::analyze_async(ps.clone());
+                                    plog(&format!(
+                                        "HARD 已待命 -> {}（尾部静音 {:.2}s，{:.2}s 后硬接）",
+                                        ps.chars().take(120).collect::<String>(),
+                                        tail,
+                                        remain.max(0.0)
+                                    ));
+                                } else {
+                                    if let Some(old) = eng.sink.take() {
+                                        eng.fading = Some(old);
+                                    }
+                                    eng.sink = Some(sink);
+                                    eng.duration = ndur;
+                                    eng.src = ps.clone();
+                                    eng.base = 0.0;
+                                    eng.paused_pos = 0.0;
+                                    eng.started = Some(Instant::now());
+                                    eng.fade_t0 = Some(Instant::now());
+                                    // 剩得越少淡得越快，避免淡出还没走完歌就断了
+                                    eng.fade_len = fade.min(remain.max(1.0));
+                                    crate::tail::analyze_async(ps.clone());
+                                    if let Ok(mut s) = status.lock() {
+                                        s.src = ps.clone();
+                                        s.duration = ndur;
+                                        s.position = 0.0;
+                                        s.playing = true;
+                                        s.paused = false;
+                                        s.ended = false;
+                                        s.handoff = s.handoff.wrapping_add(1);
+                                    }
+                                    plog(&format!(
+                                        "XFADE 交叉淡化 -> {}（尾部静音 {:.2}s，淡 {:.2}s）",
+                                        ps.chars().take(120).collect::<String>(),
+                                        tail,
+                                        eng.fade_len
+                                    ));
                                 }
-                                eng.sink = Some(sink);
-                                eng.duration = ndur;
-                                eng.src = ps.clone();
-                                eng.base = 0.0;
-                                eng.paused_pos = 0.0;
-                                eng.started = Some(Instant::now());
-                                eng.fade_t0 = Some(Instant::now());
-                                // 剩得越少淡得越快，避免淡出还没走完歌就断了
-                                eng.fade_len = fade.min(remain.max(1.0));
-                                crate::tail::analyze_async(ps.clone());
-                                if let Ok(mut s) = status.lock() {
-                                    s.src = ps.clone();
-                                    s.duration = ndur;
-                                    s.position = 0.0;
-                                    s.playing = true;
-                                    s.paused = false;
-                                    s.ended = false;
-                                    s.handoff = s.handoff.wrapping_add(1);
-                                }
-                                plog(&format!(
-                                    "XFADE 交叉淡化 -> {}（尾部静音 {:.2}s，淡 {:.2}s）",
-                                    ps.chars().take(120).collect::<String>(),
-                                    tail,
-                                    eng.fade_len
-                                ));
                             }
-                            Err(err) => plog(&format!("XFADE 建新 Sink 失败: {}", err)),
+                            Err(err) => plog(&format!("SWITCH 建新 Sink 失败: {}", err)),
                         },
-                        Err(err) => plog(&format!("XFADE 解码器打开失败: {}", err)),
+                        Err(err) => plog(&format!("SWITCH 解码器打开失败: {}", err)),
                     }
                 }
             }
@@ -1387,6 +1461,44 @@ fn engine_loop(rx: Receiver<Cmd>, status: Arc<Mutex<Status>>) {    // 音频设�
         // 推进淡入淡出：等功率曲线，两首叠着过去响度不塌
         if eng.fade_t0.is_some() {
             eng.tick_fade(if muted { 0.0 } else { volume });
+        }
+        // 硬接到点：新曲解开暂停、直接满音量，旧曲立刻停（中间不留空）
+        if let Some(at) = eng.pending_at {
+            if eng.position() >= at {
+                let v = if muted { 0.0 } else { volume };
+                let meta = eng.pending_meta.take();
+                if let Some(sink) = eng.pending_sink.take() {
+                    sink.set_volume(v);
+                    sink.play();
+                    if let Some(old) = eng.sink.take() {
+                        old.stop();
+                    }
+                    eng.sink = Some(sink);
+                    eng.pending_at = None;
+                    if let Some((ps, ndur)) = meta {
+                        eng.duration = ndur;
+                        eng.src = ps.clone();
+                        eng.base = 0.0;
+                        eng.paused_pos = 0.0;
+                        eng.started = Some(Instant::now());
+                        if let Ok(mut s) = status.lock() {
+                            s.src = ps.clone();
+                            s.duration = ndur;
+                            s.position = 0.0;
+                            s.playing = true;
+                            s.paused = false;
+                            s.ended = false;
+                            s.handoff = s.handoff.wrapping_add(1);
+                        }
+                        plog(&format!(
+                            "HARD 硬接 -> {}",
+                            ps.chars().take(120).collect::<String>()
+                        ));
+                    }
+                } else {
+                    eng.pending_at = None;
+                }
+            }
         }
 
         // 同步到 Windows 系统媒体面板：任务栏弹窗显示曲名，媒体键可控制播放

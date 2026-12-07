@@ -2195,6 +2195,12 @@ function seamlessNext() {
     preloadIdx = next;
     preloadAt = Date.now();
     try { invoke('js_note', { msg: 'PRELOAD idx=' + next + ' title=' + nx.title + ' src=' + songUrl(nx) }); } catch (e) {}
+    // 硬接不叠音：不要过渡评分、也不要淡化时长（淡化段留 0，后端按"立刻换手"处理）
+    if (window.__fnmGaplessMode === 'hard') {
+      invoke('player_fade', { ms: 0 }).catch(() => {});
+      invoke('player_preload', { src: songUrl(nx) }).catch(() => { preloadIdx = null; });
+      return;
+    }
     // 先问后端这两首的过渡评分：分数高、能量接得上就淡长一点，人声要打架就缩短
     const plan = (cur && cur.id && nx.id)
       ? invoke('mix_plan', { a: cur.id, b: nx.id }).catch(() => null)
@@ -2393,38 +2399,57 @@ if (btnDl) {
   refreshDlBtn();
   setInterval(refreshDlBtn, 4000);
 }
-/* 无缝切歌开关（紧挨桌面歌词）：关掉后一首放完再开下一首，中间允许有取流空档 */
+/* 无缝切歌三态：关 / 硬接 / 淡化（点一下循环：关→硬接→淡化→关） */
 (function gaplessToggle() {
   const btn = $('#btnGapless');
   if (!btn) return;
-  // 两个叠在一起的方块：读作"两首叠着过去"，别用交叉箭头（会和随机播放撞脸）
-  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-    '<rect x="3" y="3.6" width="12.4" height="12.4" rx="3.2"/>' +
-    '<rect x="8.6" y="8.6" width="12.4" height="12.4" rx="3.2"/></svg>';
-  let on = true;
+  // 三个图标都用"方块"语汇，只改相对位置：
+  // 关 = 单块；硬接 = 两块贴边（不留缝）；淡化 = 两块叠着
+  const ICONS = {
+    off: '<rect x="5" y="5" width="14" height="14" rx="3.5"/>',
+    hard: '<rect x="2.6" y="5.4" width="8.8" height="13.2" rx="2.6"/>' +
+          '<rect x="12.6" y="5.4" width="8.8" height="13.2" rx="2.6"/>',
+    fade: '<rect x="3" y="3.6" width="12.4" height="12.4" rx="3.2"/>' +
+          '<rect x="8.6" y="8.6" width="12.4" height="12.4" rx="3.2"/>',
+  };
+  const TIPS = {
+    off: '无缝切歌：关（一首放完再开下一首，中间可能有取流空档）',
+    hard: '无缝切歌：硬接（尾部一开始静音就立刻换下一首，不叠音、不留空窗）',
+    fade: '无缝切歌：淡化（下一首提前起播，两首交叉淡化过去）',
+  };
+  const TOAST = {
+    off: '无缝切歌已关闭，下首会等前一首放完',
+    hard: '无缝切歌：硬接（尾部一静音就立刻切，不叠音）',
+    fade: '无缝切歌：淡化（两首交叉过渡）',
+  };
+  let mode = 'fade';
   function paint() {
-    btn.classList.toggle('on', on);
-    btn.title = on
-      ? '无缝切歌：已开启（下一首提前预载、尾部交叉淡化）'
-      : '无缝切歌：已关闭（一首放完再开下一首）';
-    window.__fnmGapless = on;
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+      ICONS[mode] + '</svg>';
+    btn.classList.toggle('on', mode !== 'off');
+    btn.dataset.mode = mode;
+    btn.title = TIPS[mode] + '（点击切换）';
+    // 老闸门是布尔：非"关"都算在无缝里，预载别被拦掉
+    window.__fnmGapless = mode !== 'off';
+    window.__fnmGaplessMode = mode;
   }
   async function load() {
     try {
       const r = await invoke('player_gapless');
-      if (r && typeof r.on === 'boolean') on = r.on;
+      if (r && r.mode) mode = r.mode;
+      else if (r && typeof r.on === 'boolean') mode = r.on ? 'fade' : 'off';
     } catch (e) { /* 旧版本没有这个命令时保持默认 */ }
     paint();
   }
   btn.addEventListener('click', async () => {
-    const next = !on;
-    on = next;
+    const next = mode === 'off' ? 'hard' : mode === 'hard' ? 'fade' : 'off';
+    mode = next;
     paint();
     try {
-      const r = await invoke('player_gapless', { on: next });
-      if (r && typeof r.on === 'boolean') on = r.on;
+      const r = await invoke('player_gapless', { mode: next });
+      if (r && r.mode) mode = r.mode;
       paint();
-      toast(on ? '无缝切歌已开启' : '无缝切歌已关闭，下首会正常等前一首放完');
+      toast(TOAST[mode]);
     } catch (e) {
       toast('切换无缝切歌失败：' + (e && e.message ? e.message : e), 5000);
     }
@@ -2877,6 +2902,7 @@ window.FNM.ctx = {
       mode: state.mode,
       next: pickNextIdx(),
       gapless: window.__fnmGapless !== false,
+      gaplessMode: window.__fnmGaplessMode || (window.__fnmGapless === false ? 'off' : 'fade'),
       // 正在跟另一台设备放：随机模式的「下一首」由那台现摇，本机只是猜，别当定论显示
       following: (typeof SYNC !== 'undefined' && SYNC.isFollowing) ? SYNC.isFollowing() : false,
     };

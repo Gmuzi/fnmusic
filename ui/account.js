@@ -386,7 +386,8 @@
         try { await invoke('dlyric_set', { patch: clean }); } catch (e) {}
       }
     }
-    if (p.gapless !== undefined && p.gapless !== null) {
+    // 云端的 gapless 是两态布尔：本机选了「硬接」时不拿它覆盖，否则一切换账号就被改回淡化
+    if (p.gapless !== undefined && p.gapless !== null && window.__fnmGaplessMode !== 'hard') {
       try { await invoke('player_gapless', { on: !!p.gapless }); } catch (e) {}
     }
     if (p.noRepeatHours !== undefined && p.noRepeatHours !== null) {

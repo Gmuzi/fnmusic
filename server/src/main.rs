@@ -18,6 +18,7 @@ mod dav;
 mod prewarm;
 mod store;
 mod transcode;
+mod meta;
 
 use dav::Media;
 use tower_http::compression::CompressionLayer;
@@ -33,6 +34,10 @@ struct App {
     transcode: Option<transcode::Transcode>,
     /// 后台预热全部 AAC 的进度
     prewarm: prewarm::Prewarm,
+    /// 网络元数据补全（歌手头像 / 专辑封面）
+    fetcher: meta::Fetcher,
+    /// 补图并发闸门：外网接口不宜猛冲，同时最多 4 个
+    img_gate: Arc<tokio::sync::Semaphore>,
     /// 播放现场变更广播：payload = {"uid":..,"anchor":{..}}，SSE 按 uid 过滤
     tx: tokio::sync::broadcast::Sender<String>,
 }
@@ -1341,6 +1346,467 @@ async fn cover(
     }
 }
 
+/* ---------------- 歌手 / 专辑 / 风格 浏览 ---------------- */
+
+/// 图片缓存目录：跟封面缩略图放一起，重建容器不丢
+fn net_dir(app: &App) -> std::path::PathBuf {
+    let d = app.cover_dir.join("net");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// meta_cache 的主键：歌手用名字，专辑用「歌手 + 分隔符 + 专辑」
+fn album_key(artist: &str, album: &str) -> String {
+    format!("{}\u{1f}{}", artist, album)
+}
+
+fn img_resp(bytes: Vec<u8>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "image/jpeg")
+        .header("Cache-Control", "public, max-age=2592000, immutable")
+        .body(Body::from(bytes))
+        .unwrap()
+}
+
+fn img_404() -> Response {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header("Cache-Control", "public, max-age=86400")
+        .body(Body::from(Vec::new()))
+        .unwrap()
+}
+
+/// 抓一位歌手的头像。返回 true 表示这次拿到了图。
+async fn fetch_artist_cached(app: &Arc<App>, name: &str) -> bool {
+    let ck = meta::cache_key("artist", name);
+    if let Some(hit) = app.fetcher.artist(name).await {
+        if !hit.url.is_empty() {
+            if let Some(bytes) = app.fetcher.image(&hit.url).await {
+                let _ = tokio::fs::write(net_dir(app).join(format!("{}.jpg", ck)), &bytes).await;
+                app.st.meta_put("artist", name, &hit.id, &hit.url, &format!("{}.jpg", ck), &hit.desc, true);
+                return true;
+            }
+        }
+        // 找到了人但没有图：简介也一并存下来，图算没命中
+        app.st.meta_put("artist", name, &hit.id, "", "", &hit.desc, false);
+    } else {
+        app.st.meta_put("artist", name, "", "", "", "", false);
+    }
+    false
+}
+
+/// 抓一张专辑的封面（先用专辑里的曲名反查，命中率更高）
+async fn fetch_album_cached(app: &Arc<App>, artist: &str, album: &str) -> bool {
+    let key = album_key(artist, album);
+    let songs: Vec<(String, String)> = app
+        .st
+        .album_songs(artist, album)
+        .iter()
+        .filter_map(|x| {
+            Some((
+                x.get("title")?.as_str()?.to_string(),
+                x.get("artist")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let ck = meta::cache_key("album", &key);
+    let found = app.fetcher.album(artist, album, &songs).await;
+    tracing::debug!(
+        "补图 album {}/{} → {:?}",
+        artist,
+        album,
+        found.as_ref().map(|h| h.url.clone())
+    );
+    if let Some(hit) = found {
+        if !hit.url.is_empty() {
+            if let Some(bytes) = app.fetcher.image(&hit.url).await {
+                let _ = tokio::fs::write(net_dir(app).join(format!("{}.jpg", ck)), &bytes).await;
+                app.st.meta_put("album", &key, &hit.id, &hit.url, &format!("{}.jpg", ck), "", true);
+                return true;
+            }
+            tracing::debug!("补图 album {}/{} 图片下载或转码失败：{}", artist, album, hit.url);
+        }
+        app.st.meta_put("album", &key, &hit.id, "", "", "", false);
+    } else {
+        app.st.meta_put("album", &key, "", "", "", "", false);
+    }
+    false
+}
+
+/// 图没缓存就现场抓一次；查过但没命中的，7 天后允许重试
+async fn img_serve(
+    app: Arc<App>,
+    tok: Option<String>,
+    kind: &'static str,
+    name: &str,
+    artist: &str,
+    album: &str,
+) -> Response {
+    if uid_any(&app, &HeaderMap::new(), tok.as_deref()).is_err() {
+        return ApiErr(StatusCode::UNAUTHORIZED, "缺少 token".into()).into_response();
+    }
+    let key = if kind == "album" {
+        album_key(artist, album)
+    } else {
+        name.to_string()
+    };
+    let ck = meta::cache_key(kind, &key);
+    let file = net_dir(&app).join(format!("{}.jpg", ck));
+    let cached = app.st.meta_get(kind, &key);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    // 负缓存 7 天，别每次刷页都去打外网；正缓存但文件丢了就重抓
+    if let Some((_, _, local, _, ok, ts)) = cached.clone() {
+        if ok && !local.is_empty() {
+            if let Ok(b) = tokio::fs::read(net_dir(&app).join(&local)).await {
+                return img_resp(b);
+            }
+        }
+        if !ok && now - ts < 7 * 24 * 3600 * 1000 {
+            return img_404();
+        }
+    }
+    let _permit = match app.img_gate.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => return img_404(),
+    };
+    let got = if kind == "album" {
+        fetch_album_cached(&app, artist, album).await
+    } else {
+        fetch_artist_cached(&app, name).await
+    };
+    if got {
+        if let Ok(b) = tokio::fs::read(&file).await {
+            return img_resp(b);
+        }
+    }
+    img_404()
+}
+
+async fn img_artist(
+    State(app): State<Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").cloned().unwrap_or_default();
+    if name.trim().is_empty() {
+        return img_404();
+    }
+    img_serve(app, q.get("token").cloned(), "artist", &name, "", "").await
+}
+
+async fn img_album(
+    State(app): State<Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let artist = q.get("artist").cloned().unwrap_or_default();
+    let album = q.get("album").cloned().unwrap_or_default();
+    if album.trim().is_empty() {
+        return img_404();
+    }
+    img_serve(app, q.get("token").cloned(), "album", "", &artist, &album).await
+}
+
+async fn artists_list(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let _ = uid_of(&app, &h)?;
+    let meta = app.st.meta_map("artist");
+    let mut list = app.st.artists_all();
+    for a in list.iter_mut() {
+        let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+        let has = meta.get(name).map(|(_, ok)| *ok).unwrap_or(false);
+        a["img"] = json!(has);
+    }
+    Ok(Json(json!({"ok": true, "artists": list})))
+}
+
+async fn artist_detail(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let name = q.get("name").cloned().unwrap_or_default();
+    if name.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "name 必填"));
+    }
+    let songs = app.st.artist_songs(&name);
+    let albums = app
+        .st
+        .albums_all()
+        .into_iter()
+        .filter(|a| a.get("artist").and_then(|x| x.as_str()) == Some(name.as_str()))
+        .collect::<Vec<_>>();
+    let (desc, img_ok) = match app.st.meta_get("artist", &name) {
+        Some((_, _, local, desc, ok, _)) => (desc, ok && !local.is_empty()),
+        None => (String::new(), false),
+    };
+    let fav = app.st.fav_artists(uid).iter().any(|x| x == &name);
+    Ok(Json(json!({
+        "ok": true,
+        "name": name,
+        "n": songs.len(),
+        "albums": albums.len(),
+        "desc": desc,
+        "img": img_ok,
+        "fav": fav,
+        "songs": songs,
+        "album_list": albums,
+    })))
+}
+
+async fn albums_list(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let _ = uid_of(&app, &h)?;
+    let meta = app.st.meta_map("album");
+    let mut list = app.st.albums_all();
+    for a in list.iter_mut() {
+        let k = album_key(
+            a.get("artist").and_then(|x| x.as_str()).unwrap_or(""),
+            a.get("album").and_then(|x| x.as_str()).unwrap_or(""),
+        );
+        let has = meta.get(&k).map(|(_, ok)| *ok).unwrap_or(false);
+        a["img"] = json!(has);
+    }
+    Ok(Json(json!({"ok": true, "albums": list})))
+}
+
+async fn album_detail(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let artist = q.get("artist").cloned().unwrap_or_default();
+    let album = q.get("album").cloned().unwrap_or_default();
+    if album.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "album 必填"));
+    }
+    let songs = app.st.album_songs(&artist, &album);
+    let mut year = 0i64;
+    let mut lang = String::new();
+    let mut genre = String::new();
+    for s in &songs {
+        year = year.max(s.get("year").and_then(|x| x.as_i64()).unwrap_or(0));
+        if lang.is_empty() {
+            lang = s.get("lang").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        }
+        if genre.is_empty() {
+            genre = s.get("genre").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        }
+    }
+    let key = album_key(&artist, &album);
+    let (desc, img_ok) = match app.st.meta_get("album", &key) {
+        Some((_, _, local, _, ok, _)) => (String::new(), ok && !local.is_empty()),
+        None => (String::new(), false),
+    };
+    let _ = desc;
+    let fav = app
+        .st
+        .fav_albums(uid)
+        .iter()
+        .any(|x| {
+            x.get("artist").and_then(|v| v.as_str()) == Some(artist.as_str())
+                && x.get("album").and_then(|v| v.as_str()) == Some(album.as_str())
+        });
+    Ok(Json(json!({
+        "ok": true,
+        "album": album,
+        "artist": artist,
+        "n": songs.len(),
+        "year": year,
+        "lang": lang,
+        "genre": genre,
+        "img": img_ok,
+        "fav": fav,
+        "songs": songs,
+    })))
+}
+
+async fn genres_list(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let _ = uid_of(&app, &h)?;
+    Ok(Json(json!({"ok": true, "genres": app.st.genres_all()})))
+}
+
+async fn genre_detail(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiErr> {
+    let _ = uid_of(&app, &h)?;
+    let name = q.get("name").cloned().unwrap_or_default();
+    let songs = app.st.genre_songs(&name);
+    let mut artists: Vec<String> = songs
+        .iter()
+        .filter_map(|x| x.get("artist").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    artists.sort();
+    artists.dedup();
+    Ok(Json(json!({
+        "ok": true,
+        "name": name,
+        "n": songs.len(),
+        "artists": artists.len(),
+        "songs": songs,
+    })))
+}
+
+/// 这几条还没补过（或负缓存已过 7 天，值得再试一次）
+fn meta_needs(app: &App, kind: &str, key: &str) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    match app.st.meta_get(kind, key) {
+        None => true,
+        Some((_, _, local, _, ok, ts)) => {
+            if ok {
+                local.is_empty()
+            } else {
+                now - ts >= 7 * 24 * 3600 * 1000
+            }
+        }
+    }
+}
+
+/// 批量补图：网页端不阻塞地一点点补，运维也可以在部署后一次性跑完
+async fn meta_warm(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let _ = uid_of(&app, &h)?;
+    let kind = s(&b, "kind");
+    let limit = i(&b, "limit").clamp(1, 400) as usize;
+    let mut done = 0usize;
+    let mut hit = 0usize;
+    let mut miss = 0usize;
+    if kind == "album" {
+        let targets: Vec<(String, String)> = app
+            .st
+            .albums_all()
+            .iter()
+            .filter_map(|a| {
+                let ar = a.get("artist")?.as_str()?.to_string();
+                let al = a.get("album")?.as_str()?.to_string();
+                let k = album_key(&ar, &al);
+                if !meta_needs(&app, "album", &k) {
+                    return None;
+                }
+                Some((ar, al))
+            })
+            .take(limit)
+            .collect();
+        for (ar, al) in targets {
+            if fetch_album_cached(&app, &ar, &al).await {
+                hit += 1;
+            } else {
+                miss += 1;
+            }
+            done += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+        }
+    } else {
+        let targets: Vec<String> = app
+            .st
+            .artists_all()
+            .iter()
+            .filter_map(|a| a.get("name")?.as_str().map(|s| s.to_string()))
+            .filter(|n| meta_needs(&app, "artist", n))
+            .take(limit)
+            .collect();
+        for n in targets {
+            if fetch_artist_cached(&app, &n).await {
+                hit += 1;
+            } else {
+                miss += 1;
+            }
+            done += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+        }
+    }
+    let remain = if kind == "album" {
+        app.st
+            .albums_all()
+            .iter()
+            .filter(|a| {
+                let k = album_key(
+                    a.get("artist").and_then(|x| x.as_str()).unwrap_or(""),
+                    a.get("album").and_then(|x| x.as_str()).unwrap_or(""),
+                );
+                app.st.meta_get("album", &k).is_none()
+            })
+            .count()    } else {
+        app.st
+            .artists_all()
+            .iter()
+            .filter(|a| {
+                let n = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                app.st.meta_get("artist", n).is_none()
+            })
+            .count()
+    };
+    Ok(Json(json!({
+        "ok": true, "kind": kind, "done": done, "hit": hit, "miss": miss, "remain": remain
+    })))
+}
+
+async fn fav_artist_set(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let name = s(&b, "name");
+    if name.trim().is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "name 必填"));
+    }
+    let on = b.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+    app.st.fav_artist_set(uid, &name, on);
+    Ok(Json(json!({"ok": true, "on": on})))
+}
+
+async fn fav_artists_list(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    Ok(Json(json!({"ok": true, "artists": app.st.fav_artists(uid)})))
+}
+
+async fn fav_album_set(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Json(b): Json<Value>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let artist = s(&b, "artist");
+    let album = s(&b, "album");
+    if album.trim().is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "album 必填"));
+    }
+    let on = b.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+    app.st.fav_album_set(uid, &artist, &album, on);
+    Ok(Json(json!({"ok": true, "on": on})))
+}
+
+async fn fav_albums_list(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    Ok(Json(json!({"ok": true, "albums": app.st.fav_albums(uid)})))
+}
+
 /// 一首歌从文件里能读到的元数据（扫描时一次读完，避免重复 IO）
 #[derive(Default, Clone)]
 struct AudioMeta {
@@ -1351,6 +1817,19 @@ struct AudioMeta {
     dur: f64,
     /// 内嵌歌词（LYRICS / UNSYNCEDLYRICS / USLT）
     lyric: Option<String>,
+    /// 风格（ID3 TCON / Vorbis GENRE），可能是 "Pop" 也可能是 "(17)" 这种旧编号
+    genre: String,
+    /// 年代（TYER / TDRC / DATE 的前四位）
+    year: i32,
+    /// 曲序、碟号（TRCK / TPOS，可能写成 "3/12"，取前面的 3）
+    track: i32,
+    disc: i32,
+    /// 语种（TLAN / LANGUAGE）：绝大多数 mp3 不写，读到就用，读不到留空
+    lang: String,
+    /// 音频流参数，从文件头/帧头读，标签里没有
+    sr: u32,   // 采样率 Hz
+    bits: u32, // 位深
+    kbps: u32, // 码率 kbps
 }
 
 fn audio_meta(path: &std::path::Path, ext: &str) -> AudioMeta {
@@ -1395,10 +1874,15 @@ fn flac_meta(path: &std::path::Path) -> AudioMeta {
             if b.len() >= 18 {
                 let v = u64::from_be_bytes([b[10], b[11], b[12], b[13], b[14], b[15], b[16], b[17]]);
                 let rate = (v >> 44) & 0xF_FFFF;
+                let chans = ((v >> 41) & 0x7) as u32 + 1;
+                let bps = ((v >> 36) & 0x1F) as u32 + 1;
                 let total = v & 0xF_FFFF_FFFF;
                 if rate > 0 && total > 0 {
                     out.dur = total as f64 / rate as f64;
                 }
+                out.sr = rate as u32;
+                out.bits = bps;
+                let _ = chans;
             }
         }
         if typ == 4 {
@@ -1406,12 +1890,12 @@ fn flac_meta(path: &std::path::Path) -> AudioMeta {
             let end = (start + len).min(buf.len());
             let b = &buf[start..end];
             if b.len() < 8 {
-                return out;
+                break;
             }
             let vl = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
             let mut p = 4 + vl;
             if p + 4 > b.len() {
-                return out;
+                break;
             }
             let cnt = u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]) as usize;
             p += 4;
@@ -1446,6 +1930,27 @@ fn flac_meta(path: &std::path::Path) -> AudioMeta {
                             }
                         }
                         "ALBUM" => out.album = val,
+                        "GENRE" => out.genre = val,
+                        "DATE" | "YEAR" => {
+                            if out.year == 0 {
+                                out.year = year_of(&val);
+                            }
+                        }
+                        "TRACKNUMBER" | "TRACK" => {
+                            if out.track == 0 {
+                                out.track = lead_int(&val);
+                            }
+                        }
+                        "DISCNUMBER" | "DISC" => {
+                            if out.disc == 0 {
+                                out.disc = lead_int(&val);
+                            }
+                        }
+                        "LANGUAGE" => {
+                            if out.lang.is_empty() {
+                                out.lang = val;
+                            }
+                        }
                         "LYRICS" | "UNSYNCEDLYRICS" | "UNSYNCED LYRICS" => {
                             if out.lyric.as_deref().unwrap_or("").trim().is_empty() {
                                 out.lyric = Some(val);
@@ -1456,14 +1961,119 @@ fn flac_meta(path: &std::path::Path) -> AudioMeta {
                 }
             }
             out.artist = if artists.is_empty() { artist_album } else { artists.join(" / ") };
-            return out;
+            break;
         }
         if last {
             break;
         }
         i = start + len;
     }
+    // flac 没有码率字段（可变码率），用「文件大小 / 时长」算平均码率，和播放器显示的口径一致
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if out.dur > 0.5 && size > 0 {
+        out.kbps = ((size as f64 * 8.0) / out.dur / 1000.0).round() as u32;
+    }
+    if out.bits == 0 {
+        out.bits = 16;
+    }
     out
+}
+
+/// "2005" / "2005-01-18" / "2005/1/18" → 2005；解析不出来就是 0
+fn year_of(s: &str) -> i32 {
+    let d: String = s.chars().take(4).filter(|c| c.is_ascii_digit()).collect();
+    d.parse::<i32>().unwrap_or(0)
+}
+
+/// "3/12" / "03" / "3" → 3；解析不出来就是 0
+fn lead_int(s: &str) -> i32 {
+    let d: String = s
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    d.parse::<i32>().unwrap_or(0)
+}
+
+/// 标签清理：很多人把「国语 / 粤语 / 英语」填在 genre 里，把「录音室版」当风格，
+/// 还夹着 0 / kuwo 这种抓轨工具留下的垃圾值。这里做一次搬家与去噪，**不动源文件**：
+/// 语种词挪到 lang，噪声值丢弃，「R / B」归一成 R&B，剩下的才是真风格。
+fn tidy_genre_lang(meta: &mut AudioMeta) {
+    const LANGS: &[&str] = &[
+        "国语", "普通话", "华语", "粤语", "广东话", "闽南语", "台语", "客家话", "英语", "英文",
+        "日语", "日文", "韩语", "朝鲜语", "德语", "法语", "俄语", "西班牙语", "其他",
+    ];
+    const NOISE: &[&str] = &[
+        "录音室版", "现场版", "原版", "0", "kuwo", "kugou", "netease", "qqmusic", "unknown", "未知",
+    ];
+    let raw = meta.genre.trim().to_string();
+    if raw.is_empty() {
+        return;
+    }
+    // 先做整串替换，否则 "R / B" 会被下面的斜杠切碎
+    let fixed = raw.replace("R / B", "R&B").replace("r / b", "R&B");
+    let mut langs: Vec<String> = Vec::new();
+    let mut genres: Vec<String> = Vec::new();
+    for p in fixed.split(|c| c == '/' || c == ';' || c == ',' || c == '、') {
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if LANGS.contains(&p) {
+            if !langs.iter().any(|x| x == p) {
+                langs.push(p.to_string());
+            }
+            continue;
+        }
+        if NOISE.iter().any(|n| n.eq_ignore_ascii_case(p)) {
+            continue;
+        }
+        let name = if p.eq_ignore_ascii_case("r&b") || p.eq_ignore_ascii_case("rnb") {
+            "R&B".to_string()
+        } else if p.eq_ignore_ascii_case("纯音乐") || p.eq_ignore_ascii_case("instrumental") {
+            "纯音乐".to_string()
+        } else {
+            p.to_string()
+        };
+        if !genres.iter().any(|x| x == &name) {
+            genres.push(name);
+        }
+    }
+    meta.genre = genres.join("/");
+    if meta.lang.trim().is_empty() && !langs.is_empty() {
+        meta.lang = langs.join("/");
+    }
+}
+
+/// ID3 的 TCON 有两种写法：文字（"Pop"、"流行"）或者老编号（"(17)"、"17"）。
+/// 编号按 ID3v1 标准表换成名字，已经是文字的保持原样。
+fn norm_genre(s: &str) -> String {
+    const GENRES: &str = "Blues,Classic Rock,Country,Dance,Disco,Funk,Grunge,Hip-Hop,Jazz,Metal,\
+New Age,Oldies,Other,Pop,R&B,Rap,Reggae,Rock,Techno,Industrial,Alternative,Ska,Death Metal,\
+Black Metal,Folk,Rock & Roll,Gospel,Noise,Alternative Rock,Bass,Soul,Punk,Space,Meditative,\
+Instrumental Pop,Instrumental Rock,Ethnic,Gothic,Psychedelic,Relaxation,Trip-Hop,Vocal,\
+Jazz+Funk,Fusion,Trance,Classical,Instrumental,Acid,House,Game,Soundtrack,Techno-Industrial,\
+Electronic,Pop-Folk,Eurodance,Dream,Southern Rock,Comedy,Cult,Gangsta,Top 40,Christian Rap,\
+Pop/Funk,Jungle,Native American,Cabaret,New Wave,Psychedelic Rock,Symphonic Rock,Slow Rock,\
+Big Band,Chorus,Easy Listening,Acoustic,Humour,Speech,Chanson,Opera,Chamber Music,Sonata,\
+Symphony,Booty Bass,Primus,Porn Groove,Satire,Slow Jam,Club,Tango,Samba,Folklore,Ballad,\
+Power Ballad,Rhythmic Soul,Freestyle,Duet,Punk Rock,Drum Solo,A Cappella,Euro-House,\
+Dance Hall,Goa,Drum & Bass,Hardcore,Terror,Indie,BritPop,Negerpunk,Polsk Punk,Beat,\
+Christian Gangsta Rap,Heavy Metal,Black Metal,Contemporary Christian,Christian Rock,\
+Merengue,Salsa,Thrash Metal,Anime,JPOP,Synthpop";
+    let raw = s.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let t = raw.trim_matches(|c| c == '(' || c == ')').trim();
+    if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(i) = t.parse::<usize>() {
+            if let Some(n) = GENRES.split(',').nth(i) {
+                return n.trim().to_string();
+            }
+        }
+    }
+    raw.to_string()
 }
 
 /// mp3：ID3v2 里取 TIT2/TPE1/TALB/USLT，时长按首帧码率做 CBR 估算
@@ -1545,6 +2155,15 @@ fn mp3_meta(path: &std::path::Path) -> AudioMeta {
                 b"TIT2" => out.title = text(d),
                 b"TPE1" => out.artist = text(d),
                 b"TALB" => out.album = text(d),
+                b"TCON" => out.genre = norm_genre(&text(d)),
+                b"TYER" | b"TDRC" => {
+                    if out.year == 0 {
+                        out.year = year_of(&text(d));
+                    }
+                }
+                b"TRCK" => out.track = lead_int(&text(d)),
+                b"TPOS" => out.disc = lead_int(&text(d)),
+                b"TLAN" => out.lang = text(d),
                 b"USLT" => {
                     // enc(1) lang(3) 描述串(到 \0) 正文
                     if d.len() > 4 {
@@ -1609,6 +2228,10 @@ fn mp3_meta(path: &std::path::Path) -> AudioMeta {
             let audio_bytes = file_size.saturating_sub(audio_at as u64);
             out.dur = (audio_bytes as f64 * 8.0) / (kbps as f64 * 1000.0);
         }
+        // 帧头就是文件的真实参数：采样率、码率；mp3 解码统一是 16bit
+        out.sr = sr;
+        out.kbps = kbps;
+        out.bits = 16;
     }
     out
 }
@@ -1659,7 +2282,11 @@ fn walk_audio(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Value
         let mut title = title;
         let mut artist = artist;
         let mut album = album;
-        let meta = audio_meta(&p, &ext);
+        let meta = {
+            let mut m = audio_meta(&p, &ext);
+            tidy_genre_lang(&mut m);
+            m
+        };
         // 歌名优先用文件名（用户自己整理过的），文件名没意义（纯数字/空）时才用标签
         let name_useless = title.trim().is_empty()
             || title.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-' || c == '_');
@@ -1681,7 +2308,15 @@ fn walk_audio(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Value
             "size": size,
             "folder": folder,
             "url": url,
-            "dur": (meta.dur * 100.0).round() / 100.0
+            "dur": (meta.dur * 100.0).round() / 100.0,
+            "genre": meta.genre,
+            "year": meta.year,
+            "track": meta.track,
+            "disc": meta.disc,
+            "lang": meta.lang,
+            "sr": meta.sr,
+            "bits": meta.bits,
+            "kbps": meta.kbps
         }));
     }
 }
@@ -1848,7 +2483,11 @@ async fn static_file(uri: axum::http::Uri) -> Response {
 }
 
 #[tokio::main]
-async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
+async fn main() {
+    // 默认 info，排查时用 RUST_LOG=debug 打开细节日志
+    tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string()))
+        .init();
 
     let port: u16 = std::env::var("FNM_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(8787);
     let db = std::env::var("FNM_DB").unwrap_or_else(|_| "fnmusic-server.db".into());
@@ -1904,6 +2543,8 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         // 只有本地目录模式才有源文件可转；WebDAV 模式整体降级为直出
         transcode: Some(transcode::Transcode::new(&db)),
         prewarm: prewarm::Prewarm::new(),
+        fetcher: meta::Fetcher::new(),
+        img_gate: Arc::new(tokio::sync::Semaphore::new(4)),
         tx: tokio::sync::broadcast::channel(64).0,
     });
 
@@ -1934,6 +2575,19 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         .route("/api/library/sync", post(library_sync))
         .route("/api/library/scan", post(library_scan))
         .route("/api/songs", get(songs_list))
+        .route("/api/artists", get(artists_list))
+        .route("/api/artist", get(artist_detail))
+        .route("/api/albums", get(albums_list))
+        .route("/api/album", get(album_detail))
+        .route("/api/genres", get(genres_list))
+        .route("/api/genre", get(genre_detail))
+        .route("/api/img/artist", get(img_artist))
+        .route("/api/img/album", get(img_album))
+        .route("/api/meta/warm", post(meta_warm))
+        .route("/api/fav/artist", post(fav_artist_set))
+        .route("/api/fav/artists", get(fav_artists_list))
+        .route("/api/fav/album", post(fav_album_set))
+        .route("/api/fav/albums", get(fav_albums_list))
         .route("/api/progress", get(progress_get).put(progress_put))
         .route("/api/history/clear", post(history_clear))
         .route("/api/prefs", get(prefs_get).put(prefs_put))

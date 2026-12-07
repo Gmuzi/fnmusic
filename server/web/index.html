@@ -162,6 +162,9 @@ try {
     font-size:26px; color:#fff; box-shadow:var(--shadow); margin-bottom:7px; position:relative; overflow:hidden;
   }
   .shelf-art svg{width:30px; height:30px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round}
+  /* 封面占位首字：单独成 span，图片一加载就摘掉，不牵连已铺好的图 */
+  .ph{position:relative; z-index:0; line-height:1; user-select:none}
+  .shelf-art .cov, #page-sub .shelf-art .cov{position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1}
   .shelf-name{font-size:12.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
   .shelf-sub{font-size:11px; color:var(--ink-3); margin-top:2px}
 
@@ -309,6 +312,94 @@ try {
   #page-discover .shelf-album .shelf-art{border-radius:14px; overflow:hidden; width:100%; aspect-ratio:1}
   #page-discover .shelf-album .shelf-name{margin-top:8px; font-size:12.5px; font-weight:600}
   #page-discover .shelf-album .shelf-sub{font-size:11px; color:var(--ink-3); margin-top:2px}
+
+  /* ---- 全部歌手 / 全部专辑：字母分区的索引页（点歌手才进他的歌） ---- */
+  #page-sub .idx-bar{position:sticky; top:0; z-index:5; display:flex; flex-wrap:wrap; gap:5px;
+    padding:8px 0 10px; margin-bottom:2px; background:var(--bg); box-shadow:0 6px 10px -8px rgba(72,52,34,.5)}
+  #page-sub .idx-bar button{min-width:24px; height:24px; padding:0 6px; border-radius:7px; cursor:pointer;
+    font-size:11.5px; font-weight:600; color:var(--ink-2); background:var(--card);
+    border:1px solid var(--line); line-height:22px}
+  #page-sub .idx-bar button.on{color:#fff; background:var(--accent); border-color:var(--accent)}
+  #page-sub .idx-sec{margin-bottom:18px; scroll-margin-top:52px}
+  #page-sub .idx-h{font-size:12px; font-weight:700; letter-spacing:.1em; color:var(--accent);
+    padding:4px 0 8px; border-bottom:1px solid var(--line-2); margin-bottom:10px}
+  #page-sub .shelf-artist{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px 10px}
+  #page-sub .shelf-album{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px 12px}
+  #page-sub .shelf-artist .shelf-card{display:flex; flex-direction:column; align-items:center; text-align:center}
+  #page-sub .shelf-artist .shelf-art{border-radius:50%; overflow:hidden; width:100%; aspect-ratio:1; font-size:19px}
+  #page-sub .shelf-artist .shelf-name{margin-top:8px; font-size:12px; width:100%; text-align:center; font-weight:500}
+  #page-sub .shelf-artist .shelf-sub{font-size:10.5px; color:var(--ink-3); margin-top:2px}
+  #page-sub .shelf-album .shelf-art{border-radius:14px; overflow:hidden; width:100%; aspect-ratio:1}
+  #page-sub .shelf-album .shelf-name{margin-top:8px; font-size:12.5px; font-weight:600}
+  #page-sub .shelf-album .shelf-sub{font-size:11px; color:var(--ink-3); margin-top:2px}
+  @media(max-width:520px){
+    #page-sub .shelf-artist{grid-template-columns:repeat(3,minmax(0,1fr))}
+    #page-sub .shelf-album{grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+
+  /* ---- 详情页：歌手 / 专辑 / 风格 ---- */
+  #page-sub .dt-head{display:flex; gap:16px; align-items:center; padding:6px 2px 16px}
+  #page-sub .dt-av{position:relative; flex:none; width:112px; height:112px; overflow:hidden;
+    display:flex; align-items:center; justify-content:center; font-size:34px; color:#fff;
+    background:var(--card-2); box-shadow:0 8px 22px -12px rgba(72,52,34,.55)}
+  #page-sub .dt-av.round{border-radius:50%}
+  #page-sub .dt-av.sq{border-radius:16px}
+  #page-sub .dt-av .cov{position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1}
+  #page-sub .dt-meta{flex:1; min-width:0}
+  #page-sub .dt-name{font-size:19px; font-weight:650; color:var(--ink); line-height:1.25;
+    overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical}
+  #page-sub .dt-link{border:0; background:none; padding:0; margin-top:3px; cursor:pointer;
+    font-size:12.5px; color:var(--accent); text-decoration:underline; text-underline-offset:2px}
+  #page-sub .dt-sub{font-size:11.5px; color:var(--ink-3); margin-top:5px}
+  #page-sub .dt-acts{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}
+  #page-sub .dt-act{height:30px; padding:0 13px; border-radius:999px; cursor:pointer;
+    font-size:12px; color:var(--ink-2); background:var(--card); border:1px solid var(--line);
+    display:inline-flex; align-items:center; gap:5px}
+  #page-sub .dt-act.primary{color:#fff; background:var(--accent); border-color:var(--accent); font-weight:600}
+  #page-sub .dt-act.on{color:var(--accent); border-color:var(--accent); background:rgba(179,90,53,.10)}
+  #page-sub .dt-act svg{width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linejoin:round}
+  #page-sub .dt-act.on svg{fill:currentColor}
+  #page-sub .dt-desc{font-size:12.5px; line-height:1.75; color:var(--ink-2); padding:0 2px 16px;
+    display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden}
+  #page-sub .dt-tabs{display:flex; gap:18px; border-bottom:1px solid var(--line-2); margin-bottom:12px}
+  #page-sub .dt-tab{border:0; background:none; padding:8px 0 10px; cursor:pointer; position:relative;
+    font-size:13.5px; font-weight:600; color:var(--ink-3)}
+  #page-sub .dt-tab.on{color:var(--ink)}
+  #page-sub .dt-tab.on::after{content:''; position:absolute; left:0; right:0; bottom:-1px; height:2px;
+    background:var(--accent); border-radius:2px}
+  #page-sub .dt-pane.list{padding-top:2px}
+  #page-sub .dt-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px 12px}
+  #page-sub .dt-card{cursor:pointer}
+  #page-sub .dt-art{position:relative; width:100%; aspect-ratio:1; border-radius:14px; overflow:hidden;
+    background:var(--card-2); display:flex; align-items:center; justify-content:center; font-size:20px; color:#fff}
+  #page-sub .dt-art .cov{position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1}
+  #page-sub .dt-cname{margin-top:8px; font-size:12px; font-weight:600; color:var(--ink);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  #page-sub .dt-csub{font-size:10.5px; color:var(--ink-3); margin-top:2px}
+  @media(max-width:520px){
+    #page-sub .dt-av{width:88px; height:88px; font-size:26px}
+    #page-sub .dt-name{font-size:17px}
+    #page-sub .dt-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+
+  /* 音乐风格：卡片列表 */
+  #page-discover .gn-shelf{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px}
+  #page-discover .gn-chip{background:var(--card); border:1px solid var(--line); border-radius:14px;
+    padding:12px 13px; cursor:pointer}
+  #page-discover .gn-chip .gn-name{font-size:13.5px; font-weight:600; color:var(--ink);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  #page-discover .gn-chip .gn-sub{font-size:10.5px; color:var(--ink-3); margin-top:3px}
+  #page-sub .gn-grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+  #page-sub .gn-card{background:var(--card); border:1px solid var(--line); border-radius:14px;
+    padding:14px 15px; cursor:pointer; transition:border-color .16s}
+  #page-sub .gn-card:hover{border-color:var(--accent)}
+  #page-sub .gn-name{font-size:14px; font-weight:600; color:var(--ink);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  #page-sub .gn-sub{font-size:11px; color:var(--ink-3); margin-top:4px}
+  @media(max-width:520px){
+    #page-discover .gn-shelf{grid-template-columns:repeat(2,minmax(0,1fr))}
+    #page-sub .gn-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
 
   /* ---- 搜索页 ---- */
   .search-head{padding:6px 4px 14px}
@@ -578,6 +669,22 @@ try {
         <div class="shelf" id="shelf"></div>
       </section>
 
+      <section class="sec" id="favSec">
+        <div class="sec-head"><h3>我的收藏</h3></div>
+        <div class="reco">
+          <button class="reco-card tone-orange" id="favArtGo">
+            <span class="reco-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
+            <span class="reco-name">收藏的歌手</span>
+            <span class="reco-sub" id="favArtSub">0 位</span>
+          </button>
+          <button class="reco-card tone-purple" id="favAlbGo">
+            <span class="reco-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/></svg></span>
+            <span class="reco-name">收藏的专辑</span>
+            <span class="reco-sub" id="favAlbSub">0 张</span>
+          </button>
+        </div>
+      </section>
+
       <!-- 最近播放放在歌单下面：以前排在全部歌曲 20 首之后，手机上滑到底才看得到 -->
       <section class="sec" id="recentSec">
         <div class="sec-head">
@@ -650,6 +757,16 @@ try {
           <button class="more-btn" id="albAll">全部 ›</button>
         </div>
         <div class="shelf shelf-album" id="albumShelf"></div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-head">
+          <h3>音乐风格</h3>
+          <span class="cnt" id="gnCnt"></span>
+          <div class="sp"></div>
+          <button class="more-btn" id="genreAll">全部 ›</button>
+        </div>
+        <div class="gn-shelf" id="genreShelf"></div>
       </div>
     </section>
 
@@ -936,6 +1053,7 @@ try {
   let daily = [];
   let subList = [];
   let subKind = 'plain', subPid = 0;
+  let subBackTab = 'lib';   // 子页「返回」回哪个 tab：发现页 / 搜索页 / 音乐库
 
   const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
@@ -1389,6 +1507,10 @@ try {
   }
 
   function openSub(title, arr) {
+    // 从哪进来的就退回哪：发现页 → 歌手/专辑 → 他的歌，返回不该掉到音乐库
+    const on = (n) => $('#page-' + n).classList.contains('on');
+    if (!onSubPage()) subStack = [];
+    subBackTab = on('discover') ? 'discover' : on('search') ? 'search' : 'lib';
     subKind = 'plain'; subPid = 0;
     subList = arr;
     $('#subTitle').textContent = title + ' · ' + arr.length + ' 首';
@@ -1409,7 +1531,7 @@ try {
   }
 
   async function openStats(keepRange) {
-    subKind = 'stats'; subPid = 0;
+    subKind = 'stats'; subPid = 0; subBackTab = 'more';
     if (!keepRange) statsRange = 'all';
     ['lib', 'search', 'discover', 'more'].forEach((n) => $('#page-' + n).classList.remove('on'));
     $('#page-sub').classList.add('on');
@@ -1578,7 +1700,7 @@ try {
   }
 
   function openPlaylist(p) {
-    subKind = 'pl'; subPid = p.id;
+    subKind = 'pl'; subPid = p.id; subBackTab = 'lib';
     const arr = p.songs.map(byId).filter(Boolean);
     $('#subTitle').textContent = p.name + ' · ' + arr.length + ' 首';
     ['lib', 'search', 'discover', 'more'].forEach((n) => $('#page-' + n).classList.remove('on'));
@@ -1586,7 +1708,12 @@ try {
     $('#content').scrollTop = 0;
     fillList($('#subList'), arr, '这个歌单还没有歌，点歌曲右侧 ＋ 加入');
   }
-  $('#subBack').addEventListener('click', () => setTab('lib'));
+  // 详情页可能一层层下钻（歌手 → 专辑 → 歌手…），先回上一层，退到底才回一级 tab
+  $('#subBack').addEventListener('click', () => {
+    const up = subStack.pop();
+    if (typeof up === 'function') { up(); return; }
+    setTab(subBackTab);
+  });
 
   /* ================= 搜索 / 发现 ================= */
   function doSearch(kw) {
@@ -1626,33 +1753,542 @@ try {
       el.replaceChildren();
       [...map.keys()].sort((a, b) => a.localeCompare(b, 'zh')).slice(0, 24).forEach((name) => {
         const arr = map.get(name);
+        const owner = (arr[0] && arr[0].artist) || '';
         const d = document.createElement('div'); d.className = 'shelf-card';
         const art = document.createElement('div'); art.className = 'shelf-art';
-        // 有代表性的封面：用第一首歌的内嵌封面；没有就退回首字色块（固定色板，不再随机色相）
-        paintArt(art, arr[0], 240);
+        // 三层：色块首字 → 本地内嵌封面（秒出）→ 网络头像/封面
+        paintCover(art, isArtist
+          ? imgUrl('artist', { name })
+          : imgUrl('album', { artist: owner, album: name }), name, isArtist, arr[0]);
         const n = document.createElement('div'); n.className = 'shelf-name'; n.textContent = name;
         const s = document.createElement('div'); s.className = 'shelf-sub';
-        s.textContent = isArtist ? arr.length + ' 首' : ((arr[0] && arr[0].artist) || arr.length + ' 首');
+        s.textContent = isArtist ? arr.length + ' 首' : (owner || arr.length + ' 首');
         d.appendChild(art); d.appendChild(n); d.appendChild(s);
-        d.addEventListener('click', () => openSub(name, arr));
+        d.addEventListener('click', () => {
+          if (isArtist) openArtist(name);
+          else openAlbum(owner, name);
+        });
         el.appendChild(d);
       });
     };
     fill($('#artistShelf'), ma, true);
     fill($('#albumShelf'), mb, false);
+    renderGenreShelf();
   }
 
-  // 「全部 ›」：歌手/专辑一共几百个，只露 24 个太抠
-  $('#artAll')?.addEventListener('click', () => {
-    const m = groupBy('artist');
-    const all = [...m.keys()].sort((a, b) => a.localeCompare(b, 'zh')).flatMap((k) => m.get(k));
-    openSub('全部歌手', all);
-  });
-  $('#albAll')?.addEventListener('click', () => {
-    const m = groupBy('album');
-    const all = [...m.keys()].sort((a, b) => a.localeCompare(b, 'zh')).flatMap((k) => m.get(k));
-    openSub('全部专辑', all);
-  });
+  /* 发现页的风格入口：只放前 6 个有名字的风格，未标注留给「全部」页 */
+  function renderGenreShelf() {
+    const el = $('#genreShelf');
+    if (!el) return;
+    el.replaceChildren();
+    api('/api/genres')
+      .then((j) => {
+        const all = j.genres || [];
+        $('#gnCnt').textContent = all.length + ' 类';
+        all.filter((g) => g.name).slice(0, 6).forEach((g) => {
+          const d = document.createElement('div');
+          d.className = 'gn-chip';
+          const n = document.createElement('div');
+          n.className = 'gn-name'; n.textContent = g.name;
+          const s = document.createElement('div');
+          s.className = 'gn-sub'; s.textContent = g.n + ' 首 · ' + g.artists + ' 位';
+          d.appendChild(n); d.appendChild(s);
+          d.addEventListener('click', () => openGenre(g.name));
+          el.appendChild(d);
+        });
+      })
+      .catch(() => { el.innerHTML = '<div class="empty">服务端还没有风格接口</div>'; });
+  }
+
+  /* ---- 二级页返回栈：歌手 → 专辑 → 返回歌手 → 返回发现，不再一律弹回一级 tab ---- */
+  let subStack = [];
+  const onSubPage = () => $('#page-sub').classList.contains('on');
+
+  /** 进二级页：从一级 tab 进来时重置返回栈；已经在二级页里就保留（用于下钻） */
+  function enterDetail(title, kind) {
+    if (!onSubPage()) {
+      const on = (n) => $('#page-' + n).classList.contains('on');
+      subBackTab = on('discover') ? 'discover' : on('search') ? 'search' : 'lib';
+      subStack = [];
+    }
+    subKind = kind || subKind;
+    subPid = 0;
+    subList = [];
+    ['lib', 'search', 'discover', 'more'].forEach((n) => $('#page-' + n).classList.remove('on'));
+    $('#page-sub').classList.add('on');
+    $('#content').scrollTop = 0;
+    $('#subTitle').textContent = title;
+    return $('#subList');
+  }
+
+  /* 网络图：服务端查不到就直接 404，前端 onerror 退回首字色块，不留白框 */
+  function imgUrl(kind, q) {
+    const u = new URLSearchParams(Object.assign({ token: token || '' }, q));
+    return withBase('/api/img/' + kind + '?' + u.toString());
+  }
+
+  /** 封面三层：色块+首字 → 本地内嵌封面 → 网络头像/封面。
+      注意：占位字必须用 span，不能写 textContent —— 那会把先铺好的本地封面一起清掉。 */
+  function paintCover(el, url, label, round, song) {
+    el.style.background = toneOf(label || '♪');
+    const ph = document.createElement('span');
+    ph.className = 'ph';
+    ph.textContent = initial(label || '♪');
+    el.appendChild(ph);
+    const drop = () => { if (ph.parentNode) ph.remove(); };
+    if (song && song.id) {
+      const lo = new Image();
+      lo.className = 'cov';
+      lo.decoding = 'async';
+      lo.alt = '';
+      lo.onload = () => { el.style.background = '#efe6d6'; drop(); };
+      lo.onerror = () => lo.remove();
+      lo.src = coverUrl(song, 300);
+      el.appendChild(lo);
+    }
+    if (!url) return;
+    const img = new Image();
+    img.className = 'cov';
+    img.decoding = 'async';
+    img.alt = '';
+    img.onload = () => { el.style.background = round ? 'transparent' : '#efe6d6'; drop(); };
+    img.onerror = () => img.remove();
+    img.src = url;
+    el.appendChild(img);
+  }
+
+  /* 本地首曲索引：网络图没命中时，用内嵌封面兜底（总比色块强） */
+  let _artIdx = null;
+  function artIndex() {
+    if (!_artIdx) {
+      const a = new Map();
+      const b = new Map();
+      songs.forEach((s) => {
+        const ar = (s.artist || '').trim();
+        const al = (s.album || '').trim();
+        if (ar && !a.has(ar)) a.set(ar, s);
+        if (al && !b.has(ar + '|' + al)) b.set(ar + '|' + al, s);
+      });
+      _artIdx = { a, b };
+    }
+    return _artIdx;
+  }
+
+  /* 收藏歌手 / 收藏专辑：服务端唯一数据源，本地只做开关态 */
+  let favArtists = new Set();
+  let favAlbums = new Set();
+  let favLoaded = false;
+  async function loadFavs() {
+    if (favLoaded) return;
+    favLoaded = true;
+    try {
+      const [a, b] = await Promise.all([api('/api/fav/artists'), api('/api/fav/albums')]);
+      favArtists = new Set(a.artists || []);
+      favAlbums = new Set((b.albums || []).map((x) => x.artist + '|' + x.album));
+    } catch (e) { /* 老服务端没有这两个接口，静默降级 */ }
+  }
+  const albumKey = (artist, album) => artist + '|' + album;
+  const note = (m) => { try { if (typeof window.fnmToast === 'function') window.fnmToast(m); } catch (e) {} };
+
+  function favBtn(on, small) {
+    const b = document.createElement('button');
+    b.className = 'dt-act' + (on ? ' on' : '');
+    b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z"/></svg>';
+    b.title = on ? '取消收藏' : '收藏';
+    return b;
+  }
+
+  /* ---- 歌手详情：头像 + 统计 + 【歌曲｜专辑】 ---- */
+  async function openArtist(name) {
+    const box = enterDetail(name, 'artist');
+    box.innerHTML = '<div class="empty">正在读取…</div>';
+    await loadFavs();
+    let j;
+    try { j = await api('/api/artist?name=' + encodeURIComponent(name)); }
+    catch (e) { box.innerHTML = '<div class="empty">读不到歌手资料</div>'; return; }
+    box.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'dt-head';
+    const av = document.createElement('div');
+    av.className = 'dt-av round';
+    paintCover(av, imgUrl('artist', { name }), name, true, artIndex().a.get(name));
+    const meta = document.createElement('div');
+    meta.className = 'dt-meta';
+    const h1 = document.createElement('div');
+    h1.className = 'dt-name'; h1.textContent = name;
+    const st = document.createElement('div');
+    st.className = 'dt-sub';
+    st.textContent = j.n + ' 首' + (j.albums ? ' · ' + j.albums + ' 张专辑' : '');
+    const acts = document.createElement('div');
+    acts.className = 'dt-acts';
+    const playAll = document.createElement('button');
+    playAll.className = 'dt-act primary';
+    playAll.textContent = '播放全部';
+    playAll.addEventListener('click', () => { if (j.songs.length) playQueue(j.songs, 0); });
+    const rnd = document.createElement('button');
+    rnd.className = 'dt-act';
+    rnd.textContent = '随机播放';
+    rnd.addEventListener('click', () => { if (j.songs.length) playQueue(shuffle(j.songs), 0); });
+    const fav = favBtn(favArtists.has(name));
+    fav.addEventListener('click', async () => {
+      const on = !favArtists.has(name);
+      fav.classList.toggle('on', on);
+      if (on) favArtists.add(name); else favArtists.delete(name);
+      try { await post('/api/fav/artist', { name, on }); } catch (e) { note('收藏没同步上'); }
+    });
+    acts.appendChild(playAll); acts.appendChild(rnd); acts.appendChild(fav);
+    meta.appendChild(h1); meta.appendChild(st); meta.appendChild(acts);
+    head.appendChild(av); head.appendChild(meta);
+    box.appendChild(head);
+
+    if (j.desc) {
+      const d = document.createElement('div');
+      d.className = 'dt-desc';
+      d.textContent = j.desc;
+      box.appendChild(d);
+    }
+
+    // 两个 tab
+    const tabs = document.createElement('div');
+    tabs.className = 'dt-tabs';
+    const t1 = document.createElement('button');
+    t1.className = 'dt-tab on'; t1.textContent = '歌曲 ' + j.n;
+    const t2 = document.createElement('button');
+    t2.className = 'dt-tab'; t2.textContent = '专辑 ' + j.albums;
+    tabs.appendChild(t1); tabs.appendChild(t2);
+    box.appendChild(tabs);
+
+    const pane = document.createElement('div');
+    pane.className = 'dt-pane';
+    box.appendChild(pane);
+
+    const showSongs = () => {
+      t1.classList.add('on'); t2.classList.remove('on');
+      pane.className = 'dt-pane list';
+      fillList(pane, j.songs, '这位歌手名下没有歌');
+    };
+    const showAlbums = () => {
+      t2.classList.add('on'); t1.classList.remove('on');
+      pane.className = 'dt-pane';
+      pane.replaceChildren();
+      if (!(j.album_list || []).length) { pane.innerHTML = '<div class="empty">没有专辑信息</div>'; return; }
+      const grid = document.createElement('div');
+      grid.className = 'dt-grid';
+      j.album_list.forEach((a) => {
+        const d = document.createElement('div');
+        d.className = 'dt-card';
+        const art = document.createElement('div');
+        art.className = 'dt-art';
+        const local = artIndex().b.get(albumKey(a.artist, a.album));
+        paintCover(art, imgUrl('album', { artist: a.artist, album: a.album }), a.album, false, local);
+        const n = document.createElement('div');
+        n.className = 'dt-cname'; n.textContent = a.album; n.title = a.album;
+        const s = document.createElement('div');
+        s.className = 'dt-csub'; s.textContent = a.n + ' 首';
+        d.appendChild(art); d.appendChild(n); d.appendChild(s);
+        d.addEventListener('click', () => {
+          subStack.push(() => openArtist(name));
+          openAlbum(a.artist, a.album);
+        });
+        grid.appendChild(d);
+      });
+      pane.appendChild(grid);
+    };
+    t1.addEventListener('click', showSongs);
+    t2.addEventListener('click', showAlbums);
+    showSongs();
+  }
+
+  /* ---- 专辑详情：大封面 + 曲目 ---- */
+  async function openAlbum(artist, album) {
+    const box = enterDetail(album, 'album');
+    box.innerHTML = '<div class="empty">正在读取…</div>';
+    await loadFavs();
+    let j;
+    try { j = await api('/api/album?artist=' + encodeURIComponent(artist) + '&album=' + encodeURIComponent(album)); }
+    catch (e) { box.innerHTML = '<div class="empty">读不到专辑资料</div>'; return; }
+    box.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'dt-head';
+    const art = document.createElement('div');
+    art.className = 'dt-av sq';
+    const local = artIndex().b.get(albumKey(artist, album));
+    paintCover(art, imgUrl('album', { artist, album }), album, false, local);
+
+    const meta = document.createElement('div');
+    meta.className = 'dt-meta';
+    const h1 = document.createElement('div');
+    h1.className = 'dt-name'; h1.textContent = album;
+    const ar = document.createElement('button');
+    ar.className = 'dt-link'; ar.textContent = artist || '未知歌手';
+    ar.addEventListener('click', () => {
+      subStack.push(() => openAlbum(artist, album));
+      openArtist(artist);
+    });
+    const st = document.createElement('div');
+    st.className = 'dt-sub';
+    st.textContent = [j.year ? j.year + ' 年' : '', j.lang, j.n + ' 首', j.genre].filter(Boolean).join(' · ');
+    const acts = document.createElement('div');
+    acts.className = 'dt-acts';
+    const playAll = document.createElement('button');
+    playAll.className = 'dt-act primary'; playAll.textContent = '播放全部';
+    playAll.addEventListener('click', () => { if (j.songs.length) playQueue(j.songs, 0); });
+    const key = albumKey(artist, album);
+    const fav = favBtn(favAlbums.has(key));
+    fav.addEventListener('click', async () => {
+      const on = !favAlbums.has(key);
+      fav.classList.toggle('on', on);
+      if (on) favAlbums.add(key); else favAlbums.delete(key);
+      try { await post('/api/fav/album', { artist, album, on }); } catch (e) { note('收藏没同步上'); }
+    });
+    acts.appendChild(playAll); acts.appendChild(fav);
+    meta.appendChild(h1); meta.appendChild(ar); meta.appendChild(st); meta.appendChild(acts);
+    head.appendChild(art); head.appendChild(meta);
+    box.appendChild(head);
+
+    const pane = document.createElement('div');
+    pane.className = 'dt-pane list';
+    box.appendChild(pane);
+    fillList(pane, j.songs, '这张专辑里没有歌');
+  }
+
+  /* ---- 音乐风格：列表 + 单个风格的歌 ---- */
+  async function openGenres() {
+    const box = enterDetail('音乐风格', 'genres');
+    box.innerHTML = '<div class="empty">正在读取…</div>';
+    let j;
+    try { j = await api('/api/genres'); }
+    catch (e) { box.innerHTML = '<div class="empty">读不到风格列表</div>'; return; }
+    box.replaceChildren();
+    const grid = document.createElement('div');
+    grid.className = 'gn-grid';
+    (j.genres || []).forEach((g) => {
+      const d = document.createElement('div');
+      d.className = 'gn-card';
+      const t = document.createElement('div');
+      t.className = 'gn-name';
+      t.textContent = g.name || '未标注';
+      const s = document.createElement('div');
+      s.className = 'gn-sub';
+      s.textContent = g.n + ' 首 · ' + g.artists + ' 位歌手';
+      d.appendChild(t); d.appendChild(s);
+      d.addEventListener('click', () => openGenre(g.name));
+      grid.appendChild(d);
+    });
+    if (!(j.genres || []).length) { box.innerHTML = '<div class="empty">曲库里还没有风格标签</div>'; return; }
+    box.appendChild(grid);
+  }
+
+  async function openGenre(name) {
+    const box = enterDetail(name || '未标注', 'genre');
+    box.innerHTML = '<div class="empty">正在读取…</div>';
+    let j;
+    try { j = await api('/api/genre?name=' + encodeURIComponent(name || '')); }
+    catch (e) { box.innerHTML = '<div class="empty">读不到这个风格</div>'; return; }
+    box.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'dt-head';
+    const meta = document.createElement('div');
+    meta.className = 'dt-meta';
+    const h1 = document.createElement('div');
+    h1.className = 'dt-name'; h1.textContent = name || '未标注';
+    const st = document.createElement('div');
+    st.className = 'dt-sub';
+    st.textContent = j.n + ' 首 · ' + j.artists + ' 位歌手';
+    const acts = document.createElement('div');
+    acts.className = 'dt-acts';
+    const rnd = document.createElement('button');
+    rnd.className = 'dt-act primary'; rnd.textContent = '随机混合';
+    rnd.addEventListener('click', () => { if (j.songs.length) playQueue(shuffle(j.songs), 0); });
+    const seq = document.createElement('button');
+    seq.className = 'dt-act'; seq.textContent = '顺序播放';
+    seq.addEventListener('click', () => { if (j.songs.length) playQueue(j.songs, 0); });
+    acts.appendChild(rnd); acts.appendChild(seq);
+    meta.appendChild(h1); meta.appendChild(st); meta.appendChild(acts);
+    head.appendChild(meta);
+    box.appendChild(head);
+
+    const pane = document.createElement('div');
+    pane.className = 'dt-pane list';
+    box.appendChild(pane);
+    fillList(pane, j.songs, '这个风格下没有歌');
+  }
+
+  /* ---- 收藏的歌手 / 收藏的专辑：和「全部」用同一套卡片，点了照常进详情 ---- */
+  function paintFavMeta() {
+    if ($('#favArtSub')) $('#favArtSub').textContent = favArtists.size + ' 位';
+    if ($('#favAlbSub')) $('#favAlbSub').textContent = favAlbums.size + ' 张';
+  }
+
+  async function openFavs(kind) {
+    const isArtist = kind === 'artist';
+    const box = enterDetail(isArtist ? '收藏的歌手' : '收藏的专辑', isArtist ? 'favartists' : 'favalbums');
+    box.innerHTML = '<div class="empty">正在读取…</div>';
+    let rows = [];
+    try {
+      if (isArtist) {
+        const j = await api('/api/fav/artists');
+        rows = (j.artists || []).map((x) => ({ name: x }));
+        favArtists = new Set(j.artists || []);
+      } else {
+        const j = await api('/api/fav/albums');
+        rows = j.albums || [];
+        favAlbums = new Set(rows.map((x) => albumKey(x.artist, x.album)));
+      }
+    } catch (e) {
+      box.innerHTML = '<div class="empty">读不到收藏，检查网络后重试</div>';
+      return;
+    }
+    paintFavMeta();
+    if (!rows.length) {
+      box.innerHTML = '<div class="empty">还没收藏' + (isArtist ? '歌手' : '专辑') + '，在详情页点收藏就会出现在这里</div>';
+      return;
+    }
+    box.replaceChildren();
+    const grid = document.createElement('div');
+    grid.className = 'dt-grid';
+    rows.forEach((x) => {
+      const nm = isArtist ? x.name : x.album;
+      const d = document.createElement('div');
+      d.className = 'dt-card';
+      const art = document.createElement('div');
+      art.className = 'dt-art';
+      const local = isArtist ? artIndex().a.get(nm) : artIndex().b.get(albumKey(x.artist, nm));
+      paintCover(art, isArtist ? imgUrl('artist', { name: nm }) : imgUrl('album', { artist: x.artist, album: nm }), nm, isArtist, local);
+      const n = document.createElement('div');
+      n.className = 'dt-cname'; n.textContent = nm; n.title = nm;
+      const s = document.createElement('div');
+      s.className = 'dt-csub';
+      s.textContent = isArtist ? '歌手' : (x.artist || '');
+      d.appendChild(art); d.appendChild(n); d.appendChild(s);
+      d.addEventListener('click', () => {
+        subStack.push(() => openFavs(kind));
+        if (isArtist) openArtist(nm); else openAlbum(x.artist, nm);
+      });
+      grid.appendChild(d);
+    });
+    box.appendChild(grid);
+  }
+  $('#favArtGo')?.addEventListener('click', () => openFavs('artist'));
+  $('#favAlbGo')?.addEventListener('click', () => openFavs('album'));
+
+  /* ---- 全部歌手 / 全部专辑：按拼音首字母分区的索引页 ----
+     以前「全部 ›」是把所有歌按歌手排序平铺成一个歌单（点进去像"全部音乐"），
+     现在先出字母分区 + 歌手卡片，点某个歌手才进他的歌。
+     首字母不引第三方拼音库：中文 locale 的 collator 本身就是拼音序，
+     拿每个声母的起始字做区间边界比较即可（庾/裘这类二级字也算得对）。 */
+  const PY_BOUNDS = [['A', '啊'], ['B', '芭'], ['C', '擦'], ['D', '搭'], ['E', '蛾'], ['F', '发'],
+    ['G', '噶'], ['H', '哈'], ['J', '击'], ['K', '喀'], ['L', '垃'], ['M', '妈'], ['N', '拿'],
+    ['O', '哦'], ['P', '啪'], ['Q', '期'], ['R', '然'], ['S', '撒'], ['T', '塌'], ['W', '挖'],
+    ['X', '昔'], ['Y', '压'], ['Z', '匝']];
+  const PY_COL = (typeof Intl !== 'undefined' && Intl.Collator)
+    ? new Intl.Collator('zh-Hans-CN', { usage: 'sort' })
+    : null;
+
+  function initialOf(name) {
+    const s = String(name || '').trim();
+    if (!s) return '#';
+    const c = s[0];
+    if (/[a-zA-Z]/.test(c)) return c.toUpperCase();
+    if (c >= '\u4e00' && c <= '\u9fa5' && PY_COL) {
+      let L = 'A';
+      for (let i = 0; i < PY_BOUNDS.length; i++) {
+        if (PY_COL.compare(c, PY_BOUNDS[i][1]) >= 0) L = PY_BOUNDS[i][0];
+        else break;
+      }
+      return L;
+    }
+    return '#';
+  }
+
+  function openIndex(kind) {
+    const isArtist = kind === 'artist';
+    const box = enterDetail(isArtist ? '全部歌手' : '全部专辑', isArtist ? 'artists' : 'albums');
+    box.innerHTML = '<div class="empty">正在读取…</div>';
+    (isArtist ? api('/api/artists') : api('/api/albums'))
+      .then((j) => {
+        const items = (isArtist ? j.artists : j.albums) || [];
+        $('#subTitle').textContent = (isArtist ? '全部歌手 · ' : '全部专辑 · ') + items.length + (isArtist ? ' 位' : ' 张');
+        const bucket = new Map();
+        items.forEach((x) => {
+          const nm = isArtist ? x.name : x.album;
+          const L = initialOf(nm);
+          if (!bucket.has(L)) bucket.set(L, []);
+          bucket.get(L).push(x);
+        });
+        const letters = [...bucket.keys()].sort((a, b) => {
+          if (a === '#') return 1;
+          if (b === '#') return -1;
+          return a < b ? -1 : a > b ? 1 : 0;
+        });
+        box.replaceChildren();
+
+        const bar = document.createElement('div');
+        bar.className = 'idx-bar';
+        letters.forEach((L) => {
+          const b = document.createElement('button');
+          b.textContent = L === '#' ? '其他' : L;
+          b.title = '跳到 ' + (L === '#' ? '其他' : L);
+          b.addEventListener('click', () => {
+            const sec = box.querySelector('.idx-sec[data-l="' + L + '"]');
+            if (sec) sec.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            [...bar.children].forEach((x) => x.classList.toggle('on', x === b));
+          });
+          bar.appendChild(b);
+        });
+        box.appendChild(bar);
+
+        letters.forEach((L) => {
+          const sec = document.createElement('div');
+          sec.className = 'idx-sec';
+          sec.dataset.l = L;
+          const h = document.createElement('div');
+          h.className = 'idx-h';
+          h.textContent = (L === '#' ? '其他' : L) + ' · ' + bucket.get(L).length;
+          sec.appendChild(h);
+
+          const grid = document.createElement('div');
+          grid.className = 'shelf ' + (isArtist ? 'shelf-artist' : 'shelf-album');
+          bucket.get(L).forEach((x) => {
+            const nm = isArtist ? x.name : x.album;
+            const d = document.createElement('div');
+            d.className = 'shelf-card';
+            const art = document.createElement('div');
+            art.className = 'shelf-art';
+            const local = isArtist
+              ? artIndex().a.get(nm)
+              : artIndex().b.get(albumKey(x.artist, nm));
+            paintCover(art, isArtist ? imgUrl('artist', { name: nm }) : imgUrl('album', { artist: x.artist, album: nm }), nm, isArtist, local);
+            const n = document.createElement('div');
+            n.className = 'shelf-name'; n.textContent = nm; n.title = nm;
+            const s = document.createElement('div');
+            s.className = 'shelf-sub';
+            s.textContent = isArtist ? x.n + ' 首' : (x.artist || x.n + ' 首');
+            d.appendChild(art); d.appendChild(n); d.appendChild(s);
+            d.addEventListener('click', () => {
+              if (isArtist) openArtist(nm);
+              else openAlbum(x.artist, nm);
+            });
+            grid.appendChild(d);
+          });
+          sec.appendChild(grid);
+          box.appendChild(sec);
+        });
+      })
+      .catch(() => {
+        // 老服务端还没有 /api/artists：退回原来的平铺列表，至少不白屏
+        const key = isArtist ? 'artist' : 'album';
+        const arr = songs.slice().sort((a, b) => String(a[key] || '').localeCompare(String(b[key] || ''), 'zh'));
+        openSub(isArtist ? '全部歌手' : '全部专辑', arr);
+      });
+  }
+
+  $('#artAll')?.addEventListener('click', () => openIndex('artist'));
+  $('#albAll')?.addEventListener('click', () => openIndex('album'));
+  $('#genreAll')?.addEventListener('click', () => openGenres());
 
   /* ---- 搜索：清空按钮 / 历史 / 快捷入口 ---- */
   const LS_HIST = 'fnm_hist';
@@ -2926,8 +3562,8 @@ const SYNC = (function () {
     b.addEventListener('click', () => {
       const go = b.dataset.go;
       if (go === 'hot') openSub('全部歌曲', songs);
-      if (go === 'artists') setTab('discover');
-      if (go === 'albums') setTab('discover');
+      if (go === 'artists') openIndex('artist');
+      if (go === 'albums') openIndex('album');
     });
   });
   $('#clearRecent').addEventListener('click', async () => {
@@ -3304,6 +3940,7 @@ const SYNC = (function () {
     renderQuick();     // 快捷入口依赖 songs，必须等曲库到位
     renderHist();
     if ($('#page-discover').classList.contains('on')) renderDiscover();
+    loadFavs().then(paintFavMeta); // 收藏计数要等服务端回话，界面先出 0 再补
   }
 
   function paintLibList() {

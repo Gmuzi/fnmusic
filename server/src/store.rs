@@ -37,7 +37,15 @@ CREATE TABLE IF NOT EXISTS songs (
   folder     TEXT NOT NULL DEFAULT '',
   url        TEXT NOT NULL DEFAULT '',
   dur        REAL NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL DEFAULT 0
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  genre      TEXT NOT NULL DEFAULT '',
+  yr         INTEGER NOT NULL DEFAULT 0,
+  track      INTEGER NOT NULL DEFAULT 0,
+  disc       INTEGER NOT NULL DEFAULT 0,
+  lang       TEXT NOT NULL DEFAULT '',
+  sr         INTEGER NOT NULL DEFAULT 0,
+  bits       INTEGER NOT NULL DEFAULT 0,
+  kbps       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_songs_artist ON songs(artist);
 CREATE INDEX IF NOT EXISTS idx_songs_album  ON songs(album);
@@ -47,6 +55,36 @@ CREATE TABLE IF NOT EXISTS favorites (
   song_id    TEXT NOT NULL,
   created_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, song_id)
+);
+
+-- 网络元数据缓存：歌手头像 / 专辑封面 / 歌手简介。
+-- key 是归一化后的名字（小写、去空格与标点），local 是 covers 目录下的文件名。
+-- ok=1 表示查到了；ok=0 表示查过但没命中，按 ts 过期后再试，避免每次都打外网。
+CREATE TABLE IF NOT EXISTS meta_cache (
+  kind       TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  src_id     TEXT NOT NULL DEFAULT '',
+  remote     TEXT NOT NULL DEFAULT '',
+  local      TEXT NOT NULL DEFAULT '',
+  descr      TEXT NOT NULL DEFAULT '',
+  ok         INTEGER NOT NULL DEFAULT 0,
+  ts         INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (kind, key)
+);
+
+-- 收藏歌手 / 收藏专辑：和歌曲收藏一样属于服务端唯一数据源
+CREATE TABLE IF NOT EXISTS fav_artist (
+  user_id    INTEGER NOT NULL,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, name)
+);
+CREATE TABLE IF NOT EXISTS fav_album (
+  user_id    INTEGER NOT NULL,
+  artist     TEXT NOT NULL,
+  album      TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, artist, album)
 );
 
 CREATE TABLE IF NOT EXISTS playlists (
@@ -264,6 +302,27 @@ impl Store {
         if !has_v2 {
             let _ = conn.execute("ALTER TABLE session ADD COLUMN v2 TEXT NOT NULL DEFAULT ''", []);
         }
+        // 曲库标签扩展：风格/年代/曲序/碟号/语种 + 采样率/位深/码率。
+        // 老库只补空列，值要等下一次扫库才有（扫库会整行覆盖）。
+        let has_genre: bool = conn
+            .prepare("SELECT COUNT(*) FROM pragma_table_info('songs') WHERE name='genre'")
+            .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has_genre {
+            for col in [
+                "genre TEXT NOT NULL DEFAULT ''",
+                "yr INTEGER NOT NULL DEFAULT 0",
+                "track INTEGER NOT NULL DEFAULT 0",
+                "disc INTEGER NOT NULL DEFAULT 0",
+                "lang TEXT NOT NULL DEFAULT ''",
+                "sr INTEGER NOT NULL DEFAULT 0",
+                "bits INTEGER NOT NULL DEFAULT 0",
+                "kbps INTEGER NOT NULL DEFAULT 0",
+            ] {
+                let _ = conn.execute(&format!("ALTER TABLE songs ADD COLUMN {}", col), []);
+            }
+        }
         // legacy 通道用量埋点：连续 7 天零请求即可删通道，硬上限 3 个月
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS legacy_hits (
@@ -422,12 +481,16 @@ impl Store {
         {
             let mut st = tx
                 .prepare(
-                    "INSERT INTO songs(id,title,artist,album,ext,size,folder,url,dur,updated_at)
-                     VALUES(?,?,?,?,?,?,?,?,?,?)
+                    "INSERT INTO songs(id,title,artist,album,ext,size,folder,url,dur,updated_at,
+                                       genre,yr,track,disc,lang,sr,bits,kbps)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(id) DO UPDATE SET
                        title=excluded.title, artist=excluded.artist, album=excluded.album,
                        ext=excluded.ext, size=excluded.size, folder=excluded.folder,
-                       url=excluded.url, dur=excluded.dur, updated_at=excluded.updated_at",
+                       url=excluded.url, dur=excluded.dur, updated_at=excluded.updated_at,
+                       genre=excluded.genre, yr=excluded.yr, track=excluded.track,
+                       disc=excluded.disc, lang=excluded.lang, sr=excluded.sr,
+                       bits=excluded.bits, kbps=excluded.kbps",
                 )
                 .unwrap();
             let at = now_ms();
@@ -448,7 +511,15 @@ impl Store {
                     g("folder").as_str().unwrap_or(""),
                     g("url").as_str().unwrap_or(""),
                     dur,
-                    at
+                    at,
+                    g("genre").as_str().unwrap_or(""),
+                    s.get("year").and_then(|v| v.as_i64()).unwrap_or(0),
+                    s.get("track").and_then(|v| v.as_i64()).unwrap_or(0),
+                    s.get("disc").and_then(|v| v.as_i64()).unwrap_or(0),
+                    g("lang").as_str().unwrap_or(""),
+                    s.get("sr").and_then(|v| v.as_i64()).unwrap_or(0),
+                    s.get("bits").and_then(|v| v.as_i64()).unwrap_or(0),
+                    s.get("kbps").and_then(|v| v.as_i64()).unwrap_or(0)
                 ]);
                 n += 1;
             }
@@ -503,7 +574,8 @@ impl Store {
         let like = format!("%{}%", q.unwrap_or_default());
         let mut st = c
             .prepare(
-                "SELECT id,title,artist,album,ext,size,folder,url,dur FROM songs
+                "SELECT id,title,artist,album,ext,size,folder,url,dur,
+                        genre,yr,track,disc,lang,sr,bits,kbps FROM songs
                  WHERE (?1='%%' OR title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1)
                  ORDER BY artist, album, title LIMIT ?2",
             )
@@ -520,6 +592,14 @@ impl Store {
                     "folder": r.get::<_, String>(6)?,
                     "url": r.get::<_, String>(7)?,
                     "dur": r.get::<_, f64>(8)?,
+                    "genre": r.get::<_, String>(9)?,
+                    "year": r.get::<_, i64>(10)?,
+                    "track": r.get::<_, i64>(11)?,
+                    "disc": r.get::<_, i64>(12)?,
+                    "lang": r.get::<_, String>(13)?,
+                    "sr": r.get::<_, i64>(14)?,
+                    "bits": r.get::<_, i64>(15)?,
+                    "kbps": r.get::<_, i64>(16)?,
                 }))
             })
             .unwrap();
@@ -558,6 +638,255 @@ impl Store {
             .unwrap()
             .filter_map(|x| x.ok())
             .collect()
+    }
+
+    /* ---------------- 歌手 / 专辑 / 风格 聚合（只读曲库） ---------------- */
+
+    /// 歌手列表：名字、曲数、专辑数
+    pub fn artists_all(&self) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare(
+                "SELECT artist, COUNT(*) n, COUNT(DISTINCT album) alb FROM songs
+                 WHERE TRIM(artist)<>'' GROUP BY artist ORDER BY artist",
+            )
+            .unwrap();
+        let rows = st
+            .query_map([], |r| {
+                Ok(json!({
+                    "name": r.get::<_, String>(0)?,
+                    "n": r.get::<_, i64>(1)?,
+                    "albums": r.get::<_, i64>(2)?,
+                }))
+            })
+            .unwrap();
+        rows.filter_map(|x| x.ok()).collect()
+    }
+
+    /// 某个歌手的全部歌曲（按专辑、曲序排）
+    pub fn artist_songs(&self, name: &str) -> Vec<Value> {
+        self.song_rows(
+            "WHERE artist=?1 ORDER BY album, track, title",
+            params![name],
+        )
+    }
+
+    /// 专辑列表：专辑名、歌手、曲数、年份、语种
+    pub fn albums_all(&self) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare(
+                "SELECT album, artist, COUNT(*) n, MAX(yr) yr, MAX(lang) lang
+                 FROM songs WHERE TRIM(album)<>'' GROUP BY album, artist ORDER BY album",
+            )
+            .unwrap();
+        let rows = st
+            .query_map([], |r| {
+                Ok(json!({
+                    "album": r.get::<_, String>(0)?,
+                    "artist": r.get::<_, String>(1)?,
+                    "n": r.get::<_, i64>(2)?,
+                    "year": r.get::<_, i64>(3)?,
+                    "lang": r.get::<_, String>(4)?,
+                }))
+            })
+            .unwrap();
+        rows.filter_map(|x| x.ok()).collect()
+    }
+
+    pub fn album_songs(&self, artist: &str, album: &str) -> Vec<Value> {
+        self.song_rows(
+            "WHERE artist=?1 AND album=?2 ORDER BY disc, track, title",
+            params![artist, album],
+        )
+    }
+
+    /// 风格列表（含 artist 去重计数）。空 genre 归到「未标注」
+    pub fn genres_all(&self) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = c
+            .prepare(
+                "SELECT CASE WHEN TRIM(genre)='' THEN '' ELSE genre END g,
+                        COUNT(*) n, COUNT(DISTINCT artist) ar
+                 FROM songs GROUP BY g ORDER BY n DESC",
+            )
+            .unwrap();
+        st.query_map([], |r| {
+            Ok(json!({
+                "name": r.get::<_, String>(0)?,
+                "n": r.get::<_, i64>(1)?,
+                "artists": r.get::<_, i64>(2)?,
+            }))
+        })
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .collect()
+    }
+
+    pub fn genre_songs(&self, g: &str) -> Vec<Value> {
+        if g.is_empty() {
+            self.song_rows("WHERE TRIM(genre)='' ORDER BY artist, album, track", params![])
+        } else {
+            self.song_rows("WHERE genre=?1 ORDER BY artist, album, track", params![g])
+        }
+    }
+
+    /// 歌曲行统一出口：字段顺序与 songs_all 保持一致，前端只写一套渲染
+    fn song_rows(&self, tail: &str, p: impl rusqlite::Params) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let sql = format!(
+            "SELECT id,title,artist,album,ext,size,folder,url,dur,
+                    genre,yr,track,disc,lang,sr,bits,kbps FROM songs {}",
+            tail
+        );
+        let mut st = match c.prepare(&sql) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let map = st.query_map(p, |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "artist": r.get::<_, String>(2)?,
+                "album": r.get::<_, String>(3)?,
+                "ext": r.get::<_, String>(4)?,
+                "size": r.get::<_, i64>(5)?,
+                "folder": r.get::<_, String>(6)?,
+                "url": r.get::<_, String>(7)?,
+                "dur": r.get::<_, f64>(8)?,
+                "genre": r.get::<_, String>(9)?,
+                "year": r.get::<_, i64>(10)?,
+                "track": r.get::<_, i64>(11)?,
+                "disc": r.get::<_, i64>(12)?,
+                "lang": r.get::<_, String>(13)?,
+                "sr": r.get::<_, i64>(14)?,
+                "bits": r.get::<_, i64>(15)?,
+                "kbps": r.get::<_, i64>(16)?,
+            }))
+        });
+        match map {
+            Ok(rows) => rows.filter_map(|x| x.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /* ---------------- 网络元数据缓存 ---------------- */
+
+    /// 取一条缓存：(src_id, remote, local, descr, ok, ts)。没查过返回 None
+    pub fn meta_get(&self, kind: &str, key: &str) -> Option<(String, String, String, String, bool, i64)> {
+        let c = self.db.lock().unwrap();
+        c.query_row(
+            "SELECT src_id,remote,local,descr,ok,ts FROM meta_cache WHERE kind=? AND key=?",
+            params![kind, key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                    r.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .unwrap_or(None)
+    }
+
+    pub fn meta_put(
+        &self,
+        kind: &str,
+        key: &str,
+        src_id: &str,
+        remote: &str,
+        local: &str,
+        descr: &str,
+        ok: bool,
+    ) {
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO meta_cache(kind,key,src_id,remote,local,descr,ok,ts) VALUES(?,?,?,?,?,?,?,?)
+             ON CONFLICT(kind,key) DO UPDATE SET
+               src_id=excluded.src_id, remote=excluded.remote, local=excluded.local,
+               descr=excluded.descr, ok=excluded.ok, ts=excluded.ts",
+            params![kind, key, src_id, remote, local, descr, if ok { 1 } else { 0 }, now_ms()],
+        );
+    }
+
+    /// 整类取出，列表页一次查完，避免 355 次单查
+    pub fn meta_map(&self, kind: &str) -> std::collections::HashMap<String, (String, bool)> {
+        let c = self.db.lock().unwrap();
+        let mut st = match c.prepare("SELECT key,local,ok FROM meta_cache WHERE kind=?") {
+            Ok(s) => s,
+            Err(_) => return std::collections::HashMap::new(),
+        };
+        let rows = st.query_map(params![kind], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0),
+            ))
+        });
+        match rows {
+            Ok(it) => it.filter_map(|x| x.ok()).collect(),
+            Err(_) => std::collections::HashMap::new(),
+        }
+    }
+
+    /* ---------------- 收藏歌手 / 收藏专辑 ---------------- */
+
+    pub fn fav_artist_set(&self, uid: i64, name: &str, on: bool) {
+        let c = self.db.lock().unwrap();
+        if on {
+            let _ = c.execute(
+                "INSERT OR IGNORE INTO fav_artist(user_id,name,created_at) VALUES(?,?,?)",
+                params![uid, name, now_ms()],
+            );
+        } else {
+            let _ = c.execute("DELETE FROM fav_artist WHERE user_id=? AND name=?", params![uid, name]);
+        }
+    }
+
+    pub fn fav_artists(&self, uid: i64) -> Vec<String> {
+        let c = self.db.lock().unwrap();
+        let mut st = match c.prepare("SELECT name FROM fav_artist WHERE user_id=? ORDER BY created_at DESC") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = st.query_map(params![uid], |r| r.get::<_, String>(0));
+        match rows {
+            Ok(it) => it.filter_map(|x| x.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn fav_album_set(&self, uid: i64, artist: &str, album: &str, on: bool) {
+        let c = self.db.lock().unwrap();
+        if on {
+            let _ = c.execute(
+                "INSERT OR IGNORE INTO fav_album(user_id,artist,album,created_at) VALUES(?,?,?,?)",
+                params![uid, artist, album, now_ms()],
+            );
+        } else {
+            let _ = c.execute(
+                "DELETE FROM fav_album WHERE user_id=? AND artist=? AND album=?",
+                params![uid, artist, album],
+            );
+        }
+    }
+
+    pub fn fav_albums(&self, uid: i64) -> Vec<Value> {
+        let c = self.db.lock().unwrap();
+        let mut st = match c.prepare("SELECT artist,album FROM fav_album WHERE user_id=? ORDER BY created_at DESC") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = st.query_map(params![uid], |r| {
+            Ok(json!({"artist": r.get::<_, String>(0)?, "album": r.get::<_, String>(1)?}))
+        });
+        match rows {
+            Ok(it) => it.filter_map(|x| x.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn playlist_create(&self, uid: i64, name: &str) -> i64 {

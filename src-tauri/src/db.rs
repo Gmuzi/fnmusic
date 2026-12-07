@@ -628,6 +628,29 @@ pub fn recent_ids(limit: usize) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// 冷却窗口内听过的歌（song_id, 最近一次 played_at 毫秒）。
+/// 「接歌防重复」用它：窗口内出现过的不再接，避免几十首随机池来回转。
+pub fn recent_played_since(since_ms: i64) -> Vec<(String, i64)> {
+    with(|c| {
+        let mut st = c.prepare(
+            "SELECT song_id, MAX(played_at) AS t FROM play_history
+             WHERE played_at >= ?1 AND song_id <> ''
+             GROUP BY song_id ORDER BY t DESC LIMIT 3000",
+        )?;
+        let rows = st.query_map(params![since_ms], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(x) = r {
+                out.push(x);
+            }
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
 /// 曲库统计
 pub fn stats() -> Value {
     with(|c| {

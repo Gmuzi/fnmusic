@@ -397,6 +397,7 @@ pub fn run() {
             api::lib_hist_put,
             api::lib_hist_add,
             api::lib_recommend,
+            api::lib_recent_played,
             api::lib_dupes,
             api::lib_remove,
             api::lib_organize_plan,

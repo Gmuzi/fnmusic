@@ -981,6 +981,9 @@ function playAt(index, queue, opts) {
   if (window.api && window.api.libHistAdd) {
     try { window.api.libHistAdd(song.id, Date.now()); } catch (e) { /* ignore */ }
   }
+  // 换歌了就重算「下一首」并刷新冷却名单（一分钟最多查一次库）
+  pickFor = -1; pickIdx = -1; pickTag = '';
+  refreshRecentBlocked(false);
 
   // 不重建整个视图：只把高亮挪到当前行（原来这里 setView 会重画 800+ 行）
   try { markPlayingRow(); } catch (e) { /* ignore */ }
@@ -1748,6 +1751,85 @@ function togglePlay() {
   else audio.pause();
 }
 
+/* ---------------- 接歌防重复（冷却窗口） ----------------
+   自动接歌时，窗口内播过的歌不接。原因很实在：随机池只有几十首，
+   两三个小时就绕回来，听着就是「旋律差不多的老在重复，别的轮不到」。
+   规则：先在队列里挑没播过的；队列全在冷却期 →
+   随机模式从全库补一首新的（挂到队尾），列表模式挑「最早播过」的那首。
+   预载和真正切歌必须问同一个函数，否则预载的和放的对不上，无缝就白做了。 */
+let recentBlocked = new Set();
+let recentMap = new Map();   // id -> 最近一次听到的时间戳，用来在「全被挡住」时挑最早播过的
+let recentBlockedAt = 0;
+function curNoRepeat() {
+  const ui = (state.cfg && state.cfg.ui) || {};
+  const v = Number(ui.noRepeatHours);
+  return isFinite(v) && v >= 0 ? v : 5;
+}
+async function refreshRecentBlocked(force) {
+  if (!force && Date.now() - recentBlockedAt < 60 * 1000) return;
+  recentBlockedAt = Date.now();
+  try {
+    const r = await invoke('lib_recent_played', { hours: curNoRepeat() });
+    if (r && r.ok && Array.isArray(r.items)) {
+      recentBlocked = new Set();
+      recentMap = new Map();
+      r.items.forEach((x) => {
+        if (!x || !x.id) return;
+        recentBlocked.add(x.id);
+        recentMap.set(x.id, Number(x.at) || 0);
+      });
+    }
+  } catch (e) { /* 老版本没有这个命令：退化成不拦，不阻断播放 */ }
+}
+window.__refreshRecentBlocked = function (force) { return refreshRecentBlocked(!!force); };
+
+let pickFor = -1, pickIdx = -1, pickTag = '';
+function pickTagNow() {
+  return state.idx + '|' + state.queue.length + '|' + (state.queue[state.idx] ? state.queue[state.idx].id : '') + '|' + curNoRepeat();
+}
+function pickNextIdx() {
+  const q = state.queue;
+  if (!q.length) return -1;
+  const tag = pickTagNow();
+  if (pickFor === state.idx && pickTag === tag && pickIdx >= 0 && pickIdx < q.length) return pickIdx;
+
+  let idx = -1;
+  const cands = [];
+  for (let i = 0; i < q.length; i++) {
+    if (i !== state.idx && q[i] && !recentBlocked.has(q[i].id)) cands.push(i);
+  }
+  if (cands.length) {
+    if (state.mode === 'shuffle') {
+      idx = cands[Math.floor(Math.random() * cands.length)];
+    } else {
+      for (let k = 1; k < q.length; k++) {
+        const i = (state.idx + k) % q.length;
+        if (cands.indexOf(i) >= 0) { idx = i; break; }
+      }
+    }
+  } else {
+    const curId = q[state.idx] ? q[state.idx].id : '';
+    const pool = (state.mode === 'shuffle' && Array.isArray(state.songs)) ? state.songs : [];
+    const fresh = pool.filter((s) => s && s.id && s.id !== curId && !recentBlocked.has(s.id));
+    if (fresh.length) {
+      q.push(fresh[Math.floor(Math.random() * fresh.length)]);
+      idx = q.length - 1;
+    } else {
+      let oldest = Infinity;
+      for (let i = 0; i < q.length; i++) {
+        if (i === state.idx || !q[i]) continue;
+        const t = recentMap.get(q[i].id) || 0;   // 没记录的当最久以前：先放它
+        if (t < oldest) { oldest = t; idx = i; }
+      }
+      if (idx < 0) idx = q.length > 1 ? (state.idx + 1) % q.length : 0;
+    }
+  }
+  pickFor = state.idx;
+  pickIdx = idx;
+  pickTag = pickTagNow();
+  return idx;
+}
+
 function nextSong(auto) {
   if (!state.queue.length) return;
   // 自动接歌时先确认这首真的放到尾了：卡顿或交接竞态会让后端提前报"播完"，
@@ -1760,13 +1842,9 @@ function nextSong(auto) {
     audio.play().catch(() => {});
     return;
   }
-  let next;
-  if (state.mode === 'shuffle') {
-    next = Math.floor(Math.random() * state.queue.length);
-  } else {
-    next = state.idx + 1;
-    if (next >= state.queue.length) next = 0;
-  }
+  // 顺序/随机的分支已经在 pickNextIdx 里按 state.mode 处理
+  let next = pickNextIdx();
+  if (next < 0) next = 0;
   playAt(next, state.queue);
 }
 
@@ -1974,14 +2052,8 @@ function seamlessNext() {
     // 开关关掉时前端也别去占 NAS 连接：预载了后端也会丢掉
     if (window.__fnmGapless === false) return;
     if (!state.queue.length || state.mode === 'loop-one') return;
-    let next;
-    if (state.mode === 'shuffle') {
-      next = Math.floor(Math.random() * state.queue.length);
-    } else {
-      next = state.idx + 1;
-      if (next >= state.queue.length) next = 0;
-    }
-    if (next === state.idx) return;
+    const next = pickNextIdx();
+    if (next < 0 || next === state.idx) return;
     const nx = state.queue[next];
     if (!nx) return;
     const cur = state.queue[state.idx];
@@ -2222,6 +2294,38 @@ if (btnDl) {
     }
   });
   load();
+})();
+
+/* 接歌防重复档位：0 / 3 / 5 / 8 / 10 / 12 小时；存本机 cfg，同时推服务端偏好（两端同一个键） */
+(function noRepeatToggle() {
+  const btn = $('#btnNoRepeat');
+  if (!btn) return;
+  const CH = [0, 3, 5, 8, 10, 12];
+  const TXT = { 0: '关闭', 3: '3 小时', 5: '5 小时', 8: '8 小时', 10: '10 小时', 12: '12 小时' };
+  function paint() {
+    const v = curNoRepeat();
+    btn.textContent = TXT[v] || (v + ' 小时');
+    const tip = $('#noRepeatTip');
+    if (tip) {
+      tip.textContent = v
+        ? v + ' 小时内不重复接同一首（队列播完自动从全库补）'
+        : '已关闭：自动接歌可能很快又绕回同一首';
+    }
+    window.__fnmNoRepeat = v;
+  }
+  window.__fnmPaintNoRepeat = paint;
+  btn.addEventListener('click', async () => {
+    const v = CH[(CH.indexOf(curNoRepeat()) + 1) % CH.length];
+    state.cfg = state.cfg || {};
+    state.cfg.ui = Object.assign({}, state.cfg.ui || {}, { noRepeatHours: v });
+    try { await window.api.cfgSave(state.cfg); } catch (e) { /* ignore */ }
+    paint();
+    pickFor = -1; pickIdx = -1; pickTag = '';
+    refreshRecentBlocked(true);
+    try { if (window.cloudPrefsPush) window.cloudPrefsPush(); } catch (e) {}
+    toast(v ? ('接歌防重复：' + v + ' 小时内不再接同一首') : '接歌防重复已关闭', 3000);
+  });
+  paint();
 })();
 
 /* 播放条上禁用 WebView2 默认右键菜单：在无系统边框的窗口里它偶尔会把渲染进程卡住 */
@@ -2700,6 +2804,8 @@ async function init() {
   }
   updateBadges();
   renderSaved();
+  // 配置来了才知道冷却窗口值，先拉一次「窗口内听过的歌」，免得开头几首不设防
+  refreshRecentBlocked(true);
   setView('home');
   paintIcons();
   if (state.cfg.servers.length || state.cfg.folders.length) {

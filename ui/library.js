@@ -183,7 +183,7 @@
 
   // 界面偏好：服务端一份为准。启动/登录后拉一次，改动后推一次。
   // at 只增不减，避免旧机器的设置把新机器的覆盖回去。
-  const PREF_KEYS = ['theme', 'themeLight', 'lyricColor', 'lyricOnline', 'gapless'];
+  const PREF_KEYS = ['theme', 'themeLight', 'lyricColor', 'lyricOnline', 'gapless', 'noRepeatHours'];
   // 桌面歌词样式在本机是 cfg.ui.dlyric，云端字段叫 dlyricStyle。
   // 以前两边各写各的（前端读一个永远为空的 cfg.ui.dlyricStyle），
   // 结果就是「设置好—同步了—重开又复原」。

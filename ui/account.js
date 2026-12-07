@@ -389,6 +389,13 @@
     if (p.gapless !== undefined && p.gapless !== null) {
       try { await invoke('player_gapless', { on: !!p.gapless }); } catch (e) {}
     }
+    if (p.noRepeatHours !== undefined && p.noRepeatHours !== null) {
+      // 设置页那个按钮自己不轮询配置，通知它重画一次
+      try {
+        if (typeof window.__fnmPaintNoRepeat === 'function') window.__fnmPaintNoRepeat();
+        if (typeof window.__refreshRecentBlocked === 'function') window.__refreshRecentBlocked();
+      } catch (e) {}
+    }
     return true;
   }
 

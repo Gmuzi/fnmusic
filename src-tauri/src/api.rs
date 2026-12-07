@@ -859,6 +859,33 @@ pub fn lib_hist_put(rows: Vec<Value>) -> Value {
 pub fn lib_recommend(limit: Option<usize>) -> Value {    json!({ "ok": true, "songs": db::recommend(limit.unwrap_or(30)) })
 }
 
+/// 冷却窗口内听过的歌：前端「接歌防重复」用。
+/// 数据来自本地 play_history（每首开播就写一条），窗口内出现过的不再接。
+#[tauri::command]
+pub fn lib_recent_played(hours: Option<f64>) -> Value {
+    let h = hours.unwrap_or(5.0).clamp(0.0, 72.0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let since = now - (h * 3_600_000.0) as i64;
+    let items: Vec<Value> = if h <= 0.0 {
+        Vec::new()
+    } else {
+        db::recent_played_since(since)
+            .into_iter()
+            .map(|(id, at)| json!({ "id": id, "at": at }))
+            .collect()
+    };
+    json!({
+        "ok": true,
+        "hours": h,
+        "since": since,
+        "count": items.len(),
+        "items": items
+    })
+}
+
 /// 第 5 项：重复歌曲分组
 #[tauri::command]
 pub fn lib_dupes(limit: Option<usize>) -> Value {
@@ -1522,14 +1549,29 @@ pub fn feat_stats() -> Value {
 
 /// 给当前歌挑下一首：全库算分，取 Top-3 按分加权随机，最高分 < 0.72 返回 none
 #[tauri::command]
-pub fn next_similar(song_id: String) -> Value {
+pub fn next_similar(song_id: String, hours: Option<f64>) -> Value {
     let cur = match db::features_of(&song_id) {
         Some(f) => f,
         None => return json!({"ok": false, "msg": "这首歌还没分析"}),
     };
+    // 冷却窗口内的歌直接出局：只按相似度排，前 3 名会一直转，
+    // 旋律不一样的永远轮不到。
+    let h = hours.unwrap_or(5.0).clamp(0.0, 72.0);
+    let block: std::collections::HashSet<String> = if h > 0.0 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        db::recent_played_since(now - (h * 3_600_000.0) as i64)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     let mut scored: Vec<(f32, String, crate::analyze::Plan)> = Vec::new();
     for (id, f) in db::features_all() {
-        if id == song_id {
+        if id == song_id || block.contains(&id) {
             continue;
         }
         let plan = crate::analyze::plan_between(&cur, &f);

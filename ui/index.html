@@ -233,6 +233,15 @@
           </div>
         </div>
         <div class="setting-block">
+          <h3>接歌防重复</h3>
+          <p class="hint">自动接下一首时，这段时间内听过的歌不再接上。以前随机池只有几十首，两三个小时就绕回来，听着就是「旋律差不多的老在重复」。队列里的歌全在冷却期时，随机模式会自动从全库补一首没听过的，列表模式挑最早播过的那首。</p>
+          <div class="opt-row">
+            <span class="opt-label">冷却窗口</span>
+            <button class="ghost-btn" id="btnNoRepeat">5 小时</button>
+          </div>
+          <p class="hint" id="noRepeatTip">5 小时内不重复接同一首</p>
+        </div>
+        <div class="setting-block">
           <h3>本地文件夹</h3>
           <div class="form-actions">
             <button class="ghost-btn" id="btnAddFolder">添加文件夹</button>

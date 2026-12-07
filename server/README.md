@@ -80,6 +80,7 @@ curl -s -o /dev/null -D - -H "Authorization: Bearer $TOKEN" \
 | POST | `/api/fav` | 收藏 / 取消 |
 | POST | `/api/playlist`、`/api/playlist/:id/add` | 歌单 |
 | POST | `/api/counts` | 听歌次数（song + day + device 取最大，跨设备求和） |
+| GET | `/api/recent?hours=5` | 冷却窗口内播过的歌（`{id, at}`），两端「接歌防重复」用 |
 | GET | `/api/stream/:id` | 音频流，Range 直读，CORS 全开 |
 | GET | `/api/stream/:id?q=aac128` | 128k AAC 缓存；首次触发 ffmpeg 转码，转不出静默回退原始流 |
 | POST/GET | `/api/transcode/prewarm` | 起一次全库预热 / 查进度（幂等，已在跑只回进度） |

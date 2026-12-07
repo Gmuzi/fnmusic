@@ -1421,6 +1421,25 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// 冷却窗口内播过的歌（song_id, 最近一次播放时间 ms），给「接歌防重复」用。
+    /// 只看 play_marks：session 通道每凑够 20 秒就会落一条，跨设备都算数。
+    pub fn recent_played(&self, uid: i64, since_ms: i64, limit: i64) -> Vec<(String, i64)> {
+        let c = self.db.lock().unwrap();
+        let mut st = match c.prepare(
+            "SELECT song_id, MAX(at) AS t FROM play_marks
+             WHERE user_id=?1 AND at>=?2 AND song_id<>''
+             GROUP BY song_id ORDER BY t DESC LIMIT ?3",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        st.query_map(params![uid, since_ms, limit], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map(|x| x.filter_map(|y| y.ok()).collect())
+        .unwrap_or_default()
+    }
+
     /// 某天某设备的逐曲次数（网页端刷新后恢复 todayCnt，避免被 MAX 吃掉）
     pub fn plays_on_day(&self, day: &str, device: &str) -> Vec<(String, i64)> {
         let c = self.db.lock().unwrap();

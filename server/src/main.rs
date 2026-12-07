@@ -791,6 +791,44 @@ async fn stats_today(
     Ok(Json(json!({"ok": true, "day": day, "device": dev, "counts": counts})))
 }
 
+/// 冷却窗口内播过的歌：两端「接歌防重复」都问这个。
+/// 只认 play_marks（每首真听过 20 秒才落一条），所以跨设备、跨浏览器都算数。
+async fn recent_played(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiErr> {
+    let uid = uid_of(&app, &h)?;
+    let hours = q
+        .get("hours")
+        .and_then(|x| x.parse::<f64>().ok())
+        .unwrap_or(5.0)
+        .clamp(0.0, 72.0);
+    let limit = q
+        .get("limit")
+        .and_then(|x| x.parse::<i64>().ok())
+        .unwrap_or(800)
+        .clamp(1, 5000);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let since = now - (hours * 3_600_000.0) as i64;
+    let items: Vec<Value> = app
+        .st
+        .recent_played(uid, since, limit)
+        .into_iter()
+        .map(|(id, at)| json!({"id": id, "at": at}))
+        .collect();
+    Ok(Json(json!({
+        "ok": true,
+        "hours": hours,
+        "since": since,
+        "count": items.len(),
+        "items": items
+    })))
+}
+
 async fn playlist_create(
     State(app): State<Arc<App>>,
     h: HeaderMap,
@@ -1872,6 +1910,7 @@ async fn main() {    tracing_subscriber::fmt().with_env_filter("info").init();
         .route("/api/favs", get(favs_list))
         .route("/api/counts", post(counts_put))
         .route("/api/counts/reset", post(counts_reset))
+        .route("/api/recent", get(recent_played))
         .route("/api/stats/reset", post(stats_reset))
         .route("/api/stats", get(stats))
         .route("/api/stats/daily", get(stats_daily))

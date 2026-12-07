@@ -668,6 +668,11 @@ try {
             <span class="si-main"><span class="si-t">音质偏好</span><span class="si-s" id="qText">无损优先 · 直出原始 FLAC</span></span>
             <span class="si-v" id="qVal">无损</span>
           </div>
+          <div class="set-item" id="rowNoRepeat">
+            <span class="si-ico" style="background:linear-gradient(145deg,#7a9a6a,#4f7040)"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.7L20 8.5"/><path d="M20 4v4.5h-4.5"/><path d="M20 12a8 8 0 0 1-13.7 5.7L4 15.5"/><path d="M4 20v-4.5h4.5"/></svg></span>
+            <span class="si-main"><span class="si-t">接歌防重复</span><span class="si-s" id="nrText">5 小时内不重复接同一首</span></span>
+            <span class="si-v" id="nrVal">5 小时</span>
+          </div>
           <div class="set-item" id="rowTheme2">
             <span class="si-ico" style="background:linear-gradient(145deg,#c08a55,#8a6a42)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg></span>
             <span class="si-main"><span class="si-t">外观</span><span class="si-s">跟随你的眼睛，随时可换</span></span>
@@ -866,6 +871,68 @@ try {
   let todayCnt = {};
   let cloudOk = null; // 上一次 snapshot 是否拿到，设置页「同步状态」用
   let playlists = [];
+
+  /* ---------------- 接歌防重复（冷却窗口） ----------------
+     自动接歌时，窗口内播过的歌不再接上：原先随机池只有 50 首，
+     两三个小时就转回来，听着就是「旋律差不多的老在重复」。
+     规则：先在本队列里挑没播过的；队列全被挡住 →
+     随机模式从全库补一首新的挂到队尾，列表模式挑「最早播过」的那首，
+     两条路都不会让播放停住。 */
+  const LS_NOREPEAT = 'fnm.noRepeatHours';
+  const LS_RECENTPLAY = 'fnm.recentPlay';
+  const NR_CHOICES = [0, 3, 5, 8, 10, 12];
+  const NR_TEXT = { 0: '关闭', 3: '3 小时', 5: '5 小时', 8: '8 小时', 10: '10 小时', 12: '12 小时' };
+  const curNoRepeat = () => {
+    const v = Number(localStorage.getItem(LS_NOREPEAT));
+    return NR_CHOICES.indexOf(v) >= 0 ? v : 5;
+  };
+  const recentPlay = new Map(); // id -> 最近一次「听到 20 秒」的时间戳
+  (function loadRecentPlay() {
+    try {
+      const o = JSON.parse(localStorage.getItem(LS_RECENTPLAY) || '{}');
+      Object.keys(o).forEach((k) => recentPlay.set(k, Number(o[k]) || 0));
+    } catch (e) {}
+  })();
+  function saveRecentPlay() {
+    try {
+      const now = Date.now();
+      const o = {};
+      recentPlay.forEach((t, id) => { if (now - t < 36 * 3600e3) o[id] = t; });
+      localStorage.setItem(LS_RECENTPLAY, JSON.stringify(o));
+    } catch (e) {}
+  }
+  function markPlayed(id) {
+    if (!id) return;
+    recentPlay.set(id, Date.now());
+    saveRecentPlay();
+  }
+  function blockedNow(id) {
+    const h = curNoRepeat();
+    if (!h || !id) return false;
+    const t = recentPlay.get(id);
+    return !!t && (Date.now() - t) < h * 3600e3;
+  }
+  // 服务端 play_marks 是跨设备的那一份：启动拉一次、之后每小时补一次
+  let recentPulledAt = 0;
+  async function pullRecentPlays(force) {
+    const h = curNoRepeat();
+    if (!h || !token) return;
+    if (!force && Date.now() - recentPulledAt < 3600e3) return;
+    recentPulledAt = Date.now();
+    try {
+      const r = await fetch(withBase('/api/recent?hours=' + h + '&limit=800'), {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      if (!r.ok) return;
+      const j = await r.json().catch(() => null);
+      if (!j || !Array.isArray(j.items)) return;
+      j.items.forEach((x) => {
+        if (!x || !x.id) return;
+        if ((x.at || 0) > (recentPlay.get(x.id) || 0)) recentPlay.set(x.id, x.at || 0);
+      });
+      saveRecentPlay();
+    } catch (e) { /* 老服务端没这个接口就只靠本机记录 */ }
+  }
   let daily = [];
   let subList = [];
   let subKind = 'plain', subPid = 0;
@@ -1042,6 +1109,7 @@ try {
     todayCnt[id] = (todayCnt[id] || 0) + 1;
     plays[id] = (plays[id] || 0) + 1;
     recent = [id, ...recent.filter((x) => x !== id)].slice(0, 40);
+    markPlayed(id);   // 记进冷却窗口：5 小时内不再自动接这首
     renderRecent();
     // 顺手带上歌名/歌手：曲目将来被移出曲库，统计页还能显示名字而不是一串哈希
     const s0 = songs.find((x) => x.id === id) || (queue[qi] && queue[qi].id === id ? queue[qi] : null);
@@ -1789,6 +1857,7 @@ try {
     if (!arr.length) return;
     queue = arr.slice();
     qi = Math.max(0, Math.min(index, arr.length - 1));
+    pickFor = -1; pickIdx = -1; pickTag = '';
     startTrack();
   }
 
@@ -1963,18 +2032,62 @@ try {
     try { localStorage.setItem(LS_SESS, JSON.stringify(d)); } catch (e) {}
   }
 
-  function nextIndex() {
+  /* 下一首的挑选（冷却 + 队列/全库补位都在这里，preload 与实际切歌必须问同一个函数，
+     否则预载的和真放的不是一首，无缝就白做了） */
+  let pickFor = -1, pickIdx = -1, pickTag = '';
+  function pickTagNow() {
+    return qi + '|' + queue.length + '|' + (queue[qi] ? queue[qi].id : '') + '|' + curNoRepeat();
+  }
+  function pickNextIndex() {
     if (!queue.length) return -1;
-    if (shuffleOn && queue.length > 2) {
-      let n = qi;
-      while (n === qi) n = Math.floor(Math.random() * queue.length);
-      return n;
+    const tag = pickTagNow();
+    if (pickFor === qi && pickTag === tag && pickIdx >= 0 && pickIdx < queue.length) return pickIdx;
+
+    let idx = -1;
+    const cands = [];
+    for (let i = 0; i < queue.length; i++) {
+      if (i !== qi && queue[i] && !blockedNow(queue[i].id)) cands.push(i);
     }
-    return (qi + 1) % queue.length;
+    if (cands.length) {
+      if (shuffleOn) {
+        idx = cands[Math.floor(Math.random() * cands.length)];
+      } else {
+        for (let k = 1; k < queue.length; k++) {
+          const i = (qi + k) % queue.length;
+          if (cands.indexOf(i) >= 0) { idx = i; break; }
+        }
+      }
+    } else {
+      // 队列里全在冷却期：随机模式从全库补新歌（挂到队尾），列表模式挑最早播过的
+      const curId = queue[qi] ? queue[qi].id : '';
+      const fresh = shuffleOn
+        ? songs.filter((s) => s && s.id && s.id !== curId && !blockedNow(s.id))
+        : [];
+      if (fresh.length) {
+        queue.push(fresh[Math.floor(Math.random() * fresh.length)]);
+        idx = queue.length - 1;
+      } else {
+        let oldest = Infinity;
+        for (let i = 0; i < queue.length; i++) {
+          if (i === qi || !queue[i]) continue;
+          const t = recentPlay.get(queue[i].id) || 0;
+          if (t < oldest) { oldest = t; idx = i; }
+        }
+      }
+    }
+    pickFor = qi;
+    pickIdx = idx;
+    pickTag = pickTagNow();
+    return idx;
+  }
+
+  function nextIndex() {
+    return pickNextIndex();
   }
 
   function preloadNext() {
     if (mode === 'single') return;
+    pullRecentPlays(false);
     const n = nextIndex();
     if (n < 0 || n === qi) return;
     const s = queue[n];
@@ -2011,9 +2124,11 @@ try {
 
   function step(dir) {
     if (!queue.length) return;
-    const n = shuffleOn && queue.length > 2
-      ? (() => { let k = qi; while (k === qi) k = Math.floor(Math.random() * queue.length); return k; })()
-      : (qi + dir + queue.length) % queue.length;
+    // 往后切也走同一套冷却规则；往回切是「听上一首」，不拦
+    const n = dir > 0
+      ? pickNextIndex()
+      : (qi - 1 + queue.length) % queue.length;
+    if (n < 0) return;
     qi = n;
     startTrack();
   }
@@ -2913,6 +3028,28 @@ const SYNC = (function () {
     pushPrefs({ quality: q });
   });
 
+  /* 接歌防重复：0 / 3 / 5 / 8 / 10 / 12 小时，存服务端偏好，桌面端读同一个键 */
+  const paintNoRepeat = () => {
+    const h = curNoRepeat();
+    const elT = $('#nrText');
+    const elV = $('#nrVal');
+    if (elV) elV.textContent = NR_TEXT[h] || (h + ' 小时');
+    if (elT) {
+      elT.textContent = h
+        ? h + ' 小时内不重复接同一首（队列播完自动从全库补）'
+        : '已关闭：自动接歌可能很快又绕回同一首';
+    }
+    document.body.dataset.norepeat = String(h);
+  };
+  $('#rowNoRepeat').addEventListener('click', () => {
+    const h = NR_CHOICES[(NR_CHOICES.indexOf(curNoRepeat()) + 1) % NR_CHOICES.length];
+    localStorage.setItem(LS_NOREPEAT, String(h));
+    paintNoRepeat();
+    pickFor = -1; pickIdx = -1; pickTag = '';
+    preloadNext();
+    pushPrefs({ noRepeatHours: h });
+  });
+
   /* ---------- 界面偏好：一份存在服务端，换设备/清缓存都能回来 ----------
      桌面端更细的那几项（主题深浅风格、桌面歌词样式）也在这个对象里，
      网页只认自己的 webTheme + quality，不动别人的键。 */
@@ -2929,9 +3066,14 @@ const SYNC = (function () {
       if (at && at <= prefAt()) return;
       const p = j.prefs;
       if (p.quality && ['lossless', 'saver', 'auto'].indexOf(p.quality) >= 0) localStorage.setItem(LS_QUALITY, p.quality);
+      if (p.noRepeatHours !== undefined && p.noRepeatHours !== null && NR_CHOICES.indexOf(Number(p.noRepeatHours)) >= 0) {
+        localStorage.setItem(LS_NOREPEAT, String(Number(p.noRepeatHours)));
+        paintNoRepeat();
+      }
       if (p.webTheme) localStorage.setItem(LS_THEME, p.webTheme === 'dark' ? 'dark' : 'light');
       if (at) localStorage.setItem(LS_PREF_AT, String(at));
       paintQuality();
+      paintNoRepeat();
       applyTheme(localStorage.getItem(LS_THEME) || 'light');
     } catch (e) { /* 老服务端没有 /api/prefs，静默跳过 */ }
   }
@@ -3185,7 +3327,9 @@ const SYNC = (function () {
 
   applyTheme(localStorage.getItem(LS_THEME) || 'light');
   paintQuality();
+  paintNoRepeat();
   paintMode();
+  if (token) pullRecentPlays(true);
   // 注册 Service Worker：让「添加到主屏幕」成立，断网也能开壳（不缓存音频）
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

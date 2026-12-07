@@ -2195,9 +2195,9 @@ function seamlessNext() {
     preloadIdx = next;
     preloadAt = Date.now();
     try { invoke('js_note', { msg: 'PRELOAD idx=' + next + ' title=' + nx.title + ' src=' + songUrl(nx) }); } catch (e) {}
-    // 硬接不叠音：不要过渡评分、也不要淡化时长（淡化段留 0，后端按"立刻换手"处理）
+    // 硬接不叠音：不查过渡评分、也不下发淡化时长（后端硬接分支根本不看 fade，
+    // 留着上一次的值不动，切回淡化时才有正常时长）
     if (window.__fnmGaplessMode === 'hard') {
-      invoke('player_fade', { ms: 0 }).catch(() => {});
       invoke('player_preload', { src: songUrl(nx) }).catch(() => { preloadIdx = null; });
       return;
     }

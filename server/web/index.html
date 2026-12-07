@@ -1379,7 +1379,7 @@ try {
     else img.src = u;
   }
 
-  function rowOf(s, list, i) {
+  function rowOf(s, list, i, detail) {
     const row = document.createElement('div');
     row.className = 'row' + (qi >= 0 && queue[qi] && queue[qi].id === s.id ? ' on' : '');
     const art = document.createElement('div');
@@ -1390,7 +1390,15 @@ try {
     const cnt = plays[s.id] || 0;
     // 时长来自服务端扫描（/api/songs 的 dur），没有就不显示，不硬凑
     const durTxt = s.dur > 1 ? fmt(s.dur) : '';
-    sub.textContent = [s.artist || '未知歌手', s.album, cnt ? '播放 ' + cnt + ' 次' : '', durTxt].filter(Boolean).join(' · ');
+    if (detail) {
+      // 详情页里歌手和专辑名是标题本身的上下文，重复没意义；换成年代/语种/音质
+      const q = (s.ext || '').toUpperCase();
+      const hz = s.sr ? (s.sr / 1000).toFixed(1).replace('.0', '') + 'k' : '';
+      const bits = s.bits ? s.bits + 'bit' : '';
+      sub.textContent = [s.year || '', s.lang, q, bits, hz, durTxt].filter(Boolean).join(' · ');
+    } else {
+      sub.textContent = [s.artist || '未知歌手', s.album, cnt ? '播放 ' + cnt + ' 次' : '', durTxt].filter(Boolean).join(' · ');
+    }
     main.appendChild(t); main.appendChild(sub);
     const addBtn = document.createElement('button');
     addBtn.className = 'r-act';
@@ -1408,11 +1416,11 @@ try {
     row.addEventListener('click', () => playQueue(list, i));
     return row;
   }
-  function fillList(el, arr, emptyText) {
+  function fillList(el, arr, emptyText, detail) {
     el.replaceChildren();
     if (!arr.length) { el.innerHTML = '<div class="empty">' + (emptyText || '没有内容') + '</div>'; return; }
     const frag = document.createDocumentFragment();
-    arr.forEach((s, i) => frag.appendChild(rowOf(s, arr, i)));
+    arr.forEach((s, i) => frag.appendChild(rowOf(s, arr, i, detail)));
     el.appendChild(frag);
   }
 
@@ -1797,7 +1805,11 @@ try {
           el.appendChild(d);
         });
       })
-      .catch(() => { el.innerHTML = '<div class="empty">服务端还没有风格接口</div>'; });
+      .catch(() => {
+        // 老服务端没有 /api/genres：整块收起，不占位也不报错
+        const sec = el.closest('.sec');
+        if (sec) sec.style.display = 'none';
+      });
   }
 
   /* ---- 二级页返回栈：歌手 → 专辑 → 返回歌手 → 返回发现，不再一律弹回一级 tab ---- */
@@ -1885,7 +1897,11 @@ try {
       const [a, b] = await Promise.all([api('/api/fav/artists'), api('/api/fav/albums')]);
       favArtists = new Set(a.artists || []);
       favAlbums = new Set((b.albums || []).map((x) => x.artist + '|' + x.album));
-    } catch (e) { /* 老服务端没有这两个接口，静默降级 */ }
+    } catch (e) {
+      // 老服务端没这两个接口：把「我的收藏」整块收起，别点进去空跑
+      const sec = $('#favSec');
+      if (sec) sec.style.display = 'none';
+    }
   }
   const albumKey = (artist, album) => artist + '|' + album;
   const note = (m) => { try { if (typeof window.fnmToast === 'function') window.fnmToast(m); } catch (e) {} };
@@ -1966,7 +1982,7 @@ try {
     const showSongs = () => {
       t1.classList.add('on'); t2.classList.remove('on');
       pane.className = 'dt-pane list';
-      fillList(pane, j.songs, '这位歌手名下没有歌');
+      fillList(pane, j.songs, '这位歌手名下没有歌', true);
     };
     const showAlbums = () => {
       t2.classList.add('on'); t1.classList.remove('on');
@@ -2051,7 +2067,7 @@ try {
     const pane = document.createElement('div');
     pane.className = 'dt-pane list';
     box.appendChild(pane);
-    fillList(pane, j.songs, '这张专辑里没有歌');
+    fillList(pane, j.songs, '这张专辑里没有歌', true);
   }
 
   /* ---- 音乐风格：列表 + 单个风格的歌 ---- */
@@ -2114,7 +2130,7 @@ try {
     const pane = document.createElement('div');
     pane.className = 'dt-pane list';
     box.appendChild(pane);
-    fillList(pane, j.songs, '这个风格下没有歌');
+    fillList(pane, j.songs, '这个风格下没有歌', true);
   }
 
   /* ---- 收藏的歌手 / 收藏的专辑：和「全部」用同一套卡片，点了照常进详情 ---- */

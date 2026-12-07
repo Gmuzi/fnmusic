@@ -1507,12 +1507,39 @@ fn mp3_meta(path: &std::path::Path) -> AudioMeta {
                 let s = match enc {
                     0 | 3 => String::from_utf8_lossy(body).to_string(),
                     1 | 2 => {
-                        let mut it = body.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]));
-                        String::from_utf16_lossy(&it.by_ref().collect::<Vec<u16>>())
+                        // ID3v2 的 UTF-16 帧自带 BOM：FF FE = 小端、FE FF = 大端。
+                        // 以前一律按大端解，中文 mp3（绝大多数写小端 FF FE）就整段错位，
+                        // 解出「￾嘀椀爀最椀渀愀氀渀攀猀猀」这种乱码，歌手/专辑页满屏方块。
+                        let (le, b) = if body.len() >= 2 && body[0] == 0xFF && body[1] == 0xFE {
+                            (true, &body[2..])
+                        } else if body.len() >= 2 && body[0] == 0xFE && body[1] == 0xFF {
+                            (false, &body[2..])
+                        } else if enc == 1 {
+                            (true, body)   // 没写 BOM 的 0x01：按惯例当小端
+                        } else {
+                            (false, body)  // 0x02 就是无 BOM 的大端
+                        };
+                        let units: Vec<u16> = b
+                            .chunks_exact(2)
+                            .map(|c| {
+                                if le {
+                                    u16::from_le_bytes([c[0], c[1]])
+                                } else {
+                                    u16::from_be_bytes([c[0], c[1]])
+                                }
+                            })
+                            .collect();
+                        String::from_utf16_lossy(&units)
                     }
                     _ => String::new(),
                 };
-                s.trim_matches('\0').trim().to_string()
+                // 顺手清掉解码残留的 BOM / 非法替换符，别让它们进歌名
+                s.trim_matches('\0')
+                    .trim_matches('\u{feff}')
+                    .trim_matches('\u{fffe}')
+                    .replace('\u{fffd}', "")
+                    .trim()
+                    .to_string()
             };
             match id {
                 b"TIT2" => out.title = text(d),

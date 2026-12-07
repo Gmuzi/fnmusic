@@ -40,7 +40,7 @@
     const cur = list[info.idx] ? list[info.idx].id : '';
     const nxt = info.next >= 0 && list[info.next] ? list[info.next].id : '';
     const head = list.length ? list[0].id : '';
-    return [info.idx, list.length, info.mode, cur, nxt, head, info.gapless ? 1 : 0].join('|');
+    return [info.idx, list.length, info.mode, cur, nxt, head, info.gapless ? 1 : 0, info.following ? 1 : 0].join('|');
   }
 
   function row(song, index, kind) {
@@ -101,6 +101,7 @@
     if (note) {
       let text = '';
       if (!list.length) text = '';
+      else if (info.mode === 'shuffle' && info.following) text = '随机由「另一台设备」现摇，本机只跟当前这首，看不到确定的下一首';
       else if (info.mode === 'shuffle') text = '随机：只有「下一首」是定死的，再往后每次切歌时才摇';
       else if (info.mode === 'loop-one') text = '单曲循环：这一首放完会重头再放，不会往下走';
       else text = info.gapless === false
@@ -119,7 +120,9 @@
     }
     if (i >= 0 && list[i]) box.appendChild(row(list[i], i, 'playing'));
 
-    if (info.mode === 'shuffle' || info.mode === 'loop-one') {
+    if (info.mode === 'shuffle' && info.following) {
+      // 随机由对方现摇，本机算出来的「下一首」不作数，宁可空着
+    } else if (info.mode === 'shuffle' || info.mode === 'loop-one') {
       if (info.next >= 0 && info.next !== i && list[info.next]) {
         box.appendChild(row(list[info.next], info.next, 'next'));
       }

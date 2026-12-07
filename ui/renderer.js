@@ -1297,6 +1297,57 @@ const SYNC = (function () {
     if (a.dur_ms > 0) $('#totalTime').textContent = fmtTime(a.dur_ms / 1000);
   }
 
+  /* ---------- 跟随端：把 owner 的队列和模式搬过来 ----------
+     锚点（v2）只带「当前这首」，整套队列 ids 在抢权时被服务端顺手写进兼容快照里，
+     所以这里按 epoch 拉一次快照，把队列整套拼回来；不这么做的话，
+     网页点「漫游播放」（随机 50 首另起一条队列）后，桌面端只有一个空壳队列，
+     列表、第几首、下一首全都对不上。 */
+  let adoptAt = 0, adoptEpoch = -1;
+  function adoptMode(a) {    if (!a) return;
+    let want = '';
+    if (a.shuffle === true || a.mode === 'shuffle' || a.mode === 'random') want = 'shuffle';
+    else if (a.mode === 'loop-one' || a.mode === 'single') want = 'loop-one';
+    else if (a.mode === 'loop-list' || a.mode === 'list') want = 'loop-list';
+    if (!want || state.mode === want) return;
+    state.mode = want;
+    pickFor = -1; pickIdx = -1; pickTag = '';   // 换了算法，缓存的「下一首」作废
+    try { paintIcons(); } catch (e) {}
+    try { invoke('js_note', { msg: 'SYNC MODE ' + want }); } catch (e) {}
+  }
+
+  async function adoptQueue(a) {
+    try {
+      if (!a || !window.api || !window.api.cloudSessionGet) return;
+      const ep = Number(a.epoch) || 0;
+      if (ep === adoptEpoch) return;
+      if (Date.now() - adoptAt < 3000) return;
+      adoptAt = Date.now();
+      let r = null;
+      try { r = await window.api.cloudSessionGet(); } catch (e) { return; }
+      const d = r && r.session;
+      if (!d || !Array.isArray(d.ids) || !d.ids.length) return;
+      // 期间身份/轮次变了就别动队列，免得把正在放的对错
+      if (role !== 'follow' || !anchor || Number(anchor.epoch) !== ep) return;
+      const byId = new Map(state.songs.map((s) => [s.id, s]));
+      const arr = d.ids.map((id) => byId.get(id)).filter(Boolean);
+      if (arr.length !== d.ids.length) return;   // 曲库对不上就别拼个半截队列
+      const want = anchor.song_id || '';
+      const at = arr.findIndex((s) => s.id === want);
+      if (at < 0) return;                        // 这份快照不是眼下这一轮，宁可不换
+      adoptEpoch = ep;
+      const same = arr.length === state.queue.length
+        && arr.every((s, i) => state.queue[i] && state.queue[i].id === s.id);
+      state.idx = at;
+      if (!same) {
+        state.queue = arr;
+        pickFor = -1; pickIdx = -1; pickTag = '';
+      }
+      try { markPlayingRow(); } catch (e) {}
+      if (window.FNM && window.FNM.queue) window.FNM.queue.refresh(true);
+      try { invoke('js_note', { msg: 'SYNC ADOPT n=' + arr.length + ' qi=' + at + (same ? ' same' : '') }); } catch (e) {}
+    } catch (e) { /* 队列对齐失败不影响跟随本身 */ }
+  }
+
   function enterFollow(a) {
     role = 'follow';
     // owner 为空 = 还在走老快照通道的客户端（老网页）在放，人还是得跟
@@ -1306,7 +1357,9 @@ const SYNC = (function () {
     try { audio.pause(); } catch (e) {}
     try { invoke('player_duck', { on: true }); } catch (e) {}
     try { invoke('player_pause'); } catch (e) {}
+    adoptMode(a);
     followTrack(a);
+    adoptQueue(a);
     // 换成虚拟时钟：进度条、歌词、时间全按锚点走
     audio.virtual(() => posMs() / 1000, (a.dur_ms || 0) / 1000);
     showBar(peer + '正在播放 · ' + ((state.queue[state.idx] || {}).title || ''));
@@ -1350,7 +1403,7 @@ const SYNC = (function () {
     if (a.owner) {
       if (role === 'owner') startRevoke(a);
       else if (role !== 'follow') enterFollow(a);
-      else { peer = labelOf(a.owner); followTrack(a); }
+      else { peer = labelOf(a.owner); adoptMode(a); followTrack(a); adoptQueue(a); }
       return;
     }
     // owner 为空但确实在放：这是老客户端的 legacy 现场，本机也得跟过去，
@@ -2824,6 +2877,8 @@ window.FNM.ctx = {
       mode: state.mode,
       next: pickNextIdx(),
       gapless: window.__fnmGapless !== false,
+      // 正在跟另一台设备放：随机模式的「下一首」由那台现摇，本机只是猜，别当定论显示
+      following: (typeof SYNC !== 'undefined' && SYNC.isFollowing) ? SYNC.isFollowing() : false,
     };
   },
   toggleFavSong: toggleFavSong,

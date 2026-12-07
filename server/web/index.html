@@ -3563,11 +3563,22 @@ const SYNC = (function () {
   if (sheetAdd) sheetAdd.addEventListener('click', () => { const s = queue[qi]; if (s) openPicker(s.id); });
 
   function paintMode() { $('#shMode').style.color = mode === 'single' ? '#e57840' : ''; }
+  // 模式/随机是两端共用的：抢权时写进锚点，中途改了得再写一次，
+  // 否则 Windows 端还按老的「列表循环」画列表和下一首，看起来就是各过各的
+  function resyncMode() {
+    // claim 会把 playing 先置回 false（等服务端出声确认），所以抢完立刻补一次 ack，
+    // 免得另一端跟随条卡住 5 秒
+    try {
+      if (!SYNC.isOwner()) return;
+      Promise.resolve(SYNC.claim()).then(() => { try { SYNC.ack(); } catch (e) {} }).catch(() => {});
+    } catch (e) {}
+  }
   $('#shMode').addEventListener('click', () => {
     mode = mode === 'single' ? 'list' : 'single'; paintMode(); saveSess(true);
     pickFor = -1; pickIdx = -1; pickTag = '';
     try { preloadNext(); } catch (e) {}
     renderQueue();
+    resyncMode();
   });
   $('#shShuffle').addEventListener('click', () => {
     shuffleOn = !shuffleOn; $('#shShuffle').style.color = shuffleOn ? '#e57840' : '';
@@ -3576,6 +3587,7 @@ const SYNC = (function () {
     pickFor = -1; pickIdx = -1; pickTag = '';
     try { preloadNext(); } catch (e) {}
     renderQueue();
+    resyncMode();
   });
 
   function openSheet() { renderQueue(); $('#sheet').classList.add('show'); }

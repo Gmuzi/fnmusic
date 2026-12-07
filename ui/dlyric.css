@@ -47,6 +47,9 @@ body {
 /* 当前行：逐字扫光（双层文字 + clip-path 推进） */
 .dl-line {
   position: relative;
+  /* 自己一个合成层：扫光每帧重绘只脏这一行，不牵动外层那层带 backdrop-filter 的玻璃 */
+  transform: translateZ(0);
+  backface-visibility: hidden;
   font-size: var(--dl-size, 34px);
   font-weight: 700;
   line-height: 1.28;
@@ -65,7 +68,6 @@ body {
   left: 0;
   top: 0;
   white-space: nowrap;
-  will-change: clip-path;
 }
 .dl-layer .ch { color: inherit; }
 /* 未唱到的字：同色压暗，唱过的字才有质感对比 */
@@ -76,13 +78,15 @@ body {
 .dl-lit {
   color: var(--dl-hi, #ffffff);
   background: none;
-  -webkit-background-clip: border-box;
-  background-clip: border-box;
-  text-shadow: none;
-  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--dl-hi, #ffffff) 30%, transparent));
-  -webkit-mask-image: linear-gradient(to right, #000 0px, #000 0px, transparent 0px);
-  mask-image: linear-gradient(to right, #000 0px, #000 0px, transparent 0px);
-  will-change: mask-image;
+  /* 发光用 text-shadow（跟字形一起栅格化、缓存在本层），
+     原来的 filter: drop-shadow 每帧都要过一遍滤镜，是扫光掉帧的元凶之一 */
+  text-shadow: 0 0 6px color-mix(in srgb, var(--dl-hi, #ffffff) 34%, transparent);
+  /* 扫光遮罩不是每帧新建的图片：这里只声明不重复，
+     渐变尺寸/位置由 JS 在本行开始时算一次，之后每帧只改 mask-position */
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  will-change: mask-position;
+  transform: translateZ(0);
 }
 /* 关闭逐字效果时整行高亮 */
 .dl-line.solid .dl-lit { -webkit-mask-image: none; mask-image: none; }

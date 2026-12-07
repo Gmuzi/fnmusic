@@ -32,6 +32,8 @@
   let elBase = null;
   let elLit = null;
   let lineWidth = 0;
+  let sweepMaskW = 0;   // 本行遮罩图片宽度 = 行宽 + 柔边
+  let sweepX = -1;      // 上一帧光边位置（亚像素抖动就不重绘了）
 
   /* ---------- 配置 ---------- */
   function applyCfg(c) {
@@ -91,6 +93,8 @@
     elBase = null;
     elLit = null;
     lineWidth = 0;
+    sweepMaskW = 0;
+    sweepX = -1;
   }
 
   /* 逐字扫光：同一行文字叠两层，底层压暗、上层亮（柔光），
@@ -113,17 +117,24 @@
     charNodes = [];
     charWeights = [];
     charGeo = [];
+    elBase = null;
+    elLit = null;
+    sweepMaskW = 0;
+    sweepX = -1;
     const base = makeLayer(text, 'dl-base');
     const lit = makeLayer(text, 'dl-lit');
-    elCur.appendChild(base);
-    elCur.appendChild(lit);
+    // 两层一次性塞进文档：中间不留「空行」那一帧
+    const frag = document.createDocumentFragment();
+    frag.appendChild(base);
+    frag.appendChild(lit);
+    elCur.appendChild(frag);
     elBase = base;
     elLit = lit;
     charNodes = Array.prototype.slice.call(lit.children);
     lastOn = -1;
-    paintSweep(0);
     fitFont();
     measureLine();
+    prepareSweep();
   }
 
   // 量出这一行的实际文字宽度和每个字的左右边界，扫光按像素推进才跟得上唱的速度
@@ -153,38 +164,68 @@
   }
 
   /* 扫光：亮层用一条「软边遮罩」从左往右揭开，前沿是渐隐的，
-     不是硬切的直边 —— 字是一个接一个被"点亮"，边缘没有锯齿和方块。 */
-  function paintSweep(px) {
+     不是硬切的直边 —— 字是一个接一个被"点亮"，边缘没有锯齿和方块。
+
+     关键改动：遮罩图片每行只生成一次（尺寸 = 行宽 + 柔边，右侧渐隐），
+     之后每帧只平移 mask-position。以前是每帧拼一个新的 linear-gradient 字符串
+     写进 mask-image，Chromium 每次都把整层文字重新栅格化 + 重建遮罩纹理，
+     在透明分层窗口上就表现为扫光途中偶发闪白、以及掉帧卡一下。 */
+  function prepareSweep() {
     if (!elLit) return;
     const W = lineWidth || 0;
-    const x = Math.max(0, Math.min(W || 1e4, px));
+    sweepMaskW = 0;
+    sweepX = -1;
+    if (!(W > 4)) return;
     const fade = Math.max(16, (Number(cfg.fontSize) || 34) * 0.85);
-    const m = Math.max(0, x - fade);
-    const g = 'linear-gradient(to right, #000 0px, #000 ' + m.toFixed(1) + 'px, rgba(0,0,0,0) ' +
-      Math.max(m + 1, x).toFixed(1) + 'px)';
-    elLit.style.webkitMaskImage = g;
-    elLit.style.maskImage = g;
+    const L = W + fade;
+    sweepMaskW = L;
+    const g = 'linear-gradient(to right, #000 0px, #000 ' + W.toFixed(1) +
+      'px, rgba(0,0,0,0) ' + L.toFixed(1) + 'px)';
+    const st = elLit.style;
+    st.webkitMaskImage = g;
+    st.maskImage = g;
+    st.webkitMaskSize = L.toFixed(1) + 'px 100%';
+    st.maskSize = L.toFixed(1) + 'px 100%';
+    st.webkitMaskRepeat = 'no-repeat';
+    st.maskRepeat = 'no-repeat';
+    st.webkitMaskPosition = (-L).toFixed(1) + 'px 0px';
+    st.maskPosition = (-L).toFixed(1) + 'px 0px';
+  }
+
+  function paintSweep(px) {
+    if (!elLit) return;
+    if (!sweepMaskW) { prepareSweep(); if (!sweepMaskW) return; }
+    const W = lineWidth || 0;
+    const x = Math.max(0, Math.min(W, px));
+    // 亚像素抖动不重绘：一帧内光边移动不到 0.4px 时重绘没有视觉收益，只是白烧 GPU
+    if (Math.abs(x - sweepX) < 0.4) return;
+    sweepX = x;
+    const pos = (x - sweepMaskW).toFixed(1) + 'px 0px';
+    elLit.style.webkitMaskPosition = pos;
+    elLit.style.maskPosition = pos;
   }
 
   // 长句自动缩小字号，避免整行被省略号吃掉
+  // 以前是 base-2 / -4 / -6 … 一路试到合适，长句要 30~40 次「写字号→量宽度」，
+  // 每一步都强制一次重排，换行那一帧必然卡；现在先按宽度比例估出结果，最多再退两级校准。
   function fitFont() {
     const base = Number(cfg.fontSize) || 34;
-    const setSize = (v) => {
-      elCur.style.fontSize = v + 'px';
-      if (elBase) elBase.style.fontSize = v + 'px';
-      if (elLit) elLit.style.fontSize = v + 'px';
-    };
+    const floor = Math.max(14, Math.round(base * 0.55));
+    const setSize = (v) => { elCur.style.fontSize = v + 'px'; }; // 两层继承父级字号，只写一处
     setSize(base);
     const avail = elCur.clientWidth;
-    if (!avail) return;
-    const floor = Math.max(14, Math.round(base * 0.55));
-    let size = base;
+    if (!avail || !elBase) return;
+    const w0 = elBase.scrollWidth;
+    if (w0 <= avail) return;
+    let size = Math.max(floor, Math.floor((base * avail) / w0 / 2) * 2 - 2);
+    setSize(size);
     let guard = 0;
-    while (elBase && elBase.scrollWidth > avail && size > floor && guard < 40) {
+    while (elBase.scrollWidth > avail && size > floor && guard < 4) {
       size -= 2;
       setSize(size);
       guard++;
     }
+    if (elBase.scrollWidth > avail && size > floor) setSize(floor);
   }
 
   function paintProgress(p) {
@@ -215,9 +256,24 @@
     paintSweep(posAtChar(fi));
   }
 
+  let lastFrameAt = 0;
+  let lastGapNote = 0;
+
   function tick() {
+    // 掉帧看门狗：单帧超过 80ms 记一条日志（3 秒最多一条）。
+    // 下次再反馈"卡"，看日志就知道是渲染掉帧，还是位置同步在跳。
+    const fnow = performance.now();
+    if (lastFrameAt) {
+      const gap = fnow - lastFrameAt;
+      if (gap > 80 && fnow - lastGapNote > 3000) {
+        lastGapNote = fnow;
+        invoke('js_note', { msg: 'DLYRIC gap=' + gap.toFixed(0) + 'ms line=' + curIdx });
+      }
+    }
+    lastFrameAt = fnow;
+
     const p = nowPos();
-    if (!lines.length) {
+    if (!lines.length || document.hidden) {
       requestAnimationFrame(tick);
       return;
     }
@@ -290,8 +346,10 @@
     if (!lines.length) clearLine(meta.title ? '暂无歌词' : '桌面歌词已就绪，播放一首歌试试');
   }
 
-  // 同步校正：后端每 100~200ms 报一次真实位置。
-  // 落后就立刻追平（否则光会一直慢半拍）；只有明显超前才拉回，避免来回抖。
+  // 同步校正：后端每 150ms 报一次真实位置。
+  // 以前是「落后 0.04s 立刻追平、超前 0.15s 拉回」，快照本身有几十毫秒的采集延迟，
+  // 于是每来一帧快照光边就往前/往后硬蹭一下 —— 看着就是扫光偶尔抖一下、闪一下。
+  // 现在：只有真跑偏（>0.4s，跳转/换歌/跟随端接管）才硬对齐，小偏差每帧吃掉 35%，平滑收敛。
   function syncPos(rawPos, isPlaying, live) {
     const p = Number(rawPos) || 0;
     const now = performance.now();
@@ -299,8 +357,10 @@
     const err = p - est;
     if (!isPlaying) {
       posBase = p;
-    } else if (err > 0.04 || err < (live ? -0.15 : -0.28)) {
+    } else if (err > 0.4 || err < -0.4) {
       posBase = p;
+    } else if (Math.abs(err) > 0.05) {
+      posBase = est + err * 0.35;
     } else {
       posBase = est;
     }

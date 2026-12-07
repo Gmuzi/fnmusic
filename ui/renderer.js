@@ -224,7 +224,11 @@ function showFilter(term) {
 /* ---------------- 视图切换 ---------------- */
 function setView(view, opts) {
   state.view = view;
-  $$('.side-item').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
+  $$('.side-item').forEach((el) => {
+    const dv = el.dataset.view;
+    // 歌手详情是从「歌手 · 专辑」进去的二级页，侧栏保持高亮不让用户迷路
+    el.classList.toggle('active', dv === view || (view === 'artist' && dv === 'browse'));
+  });
   // 换页从头看：不重置的话，从「全部歌曲」第 300 首直接切到统计页，
   // 会停在统计页中部，还把吸顶看板顶在榜单标题上，看着像页面错乱。
   // 但数据变了要原地重画时（keepScroll）必须保留滚动位置，否则每次收藏都弹回顶部。
@@ -259,7 +263,7 @@ function setView(view, opts) {
   const pickBtn = $('#btnPickLocal');
   if (pickBtn) pickBtn.classList.toggle('hidden', view !== 'local');
   const settings = $('#view-settings');
-  const extra = ['podcast', 'radio', 'online', 'mood']
+  const extra = ['podcast', 'radio', 'online', 'mood', 'browse', 'artist']
     .map((v) => $('#view-' + v))
     .filter(Boolean);
   home.classList.add('hidden');
@@ -279,6 +283,14 @@ function setView(view, opts) {
       else if (view === 'radio' && window.FNM.radio) window.FNM.radio.render(box);
       else if (view === 'online' && window.FNM.onlineSearch) window.FNM.onlineSearch.render(box);
       else if (view === 'mood' && window.FNM.recommend) window.FNM.recommend.renderMood(box);
+    } catch (e) {
+      toast('页面加载失败：' + (e && e.message ? e.message : e));
+    }
+  } else if (view === 'browse' || view === 'artist') {
+    const box = $('#view-' + view);
+    if (box) box.classList.remove('hidden');
+    try {
+      if (window.FNM.browse) window.FNM.browse.render(box, view);
     } catch (e) {
       toast('页面加载失败：' + (e && e.message ? e.message : e));
     }

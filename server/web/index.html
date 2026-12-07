@@ -2648,8 +2648,13 @@ try {
     let remote = null;
     try {
       const r = await api('/api/session');
-      // 别端正在出声：直接跟现场，别用本地/旧快照另起一首
-      if (r && r.anchor && r.anchor.playing && r.anchor.owner !== devId) return;
+      // 别端正在出声：直接跟现场，别用本地/旧快照另起一首。
+      // 但队列得先摆好——锚点里只有「当前这首」，整套队列在对方抢权时写下的快照里，
+      // 不摆这一下，跟着跟着就变成「1 / 1」，看不到接下来放什么。
+      if (r && r.anchor && r.anchor.playing && r.anchor.owner !== devId) {
+        adoptRemoteQueue(r);
+        return;
+      }
       if (r && r.session && Array.isArray(r.session.ids) && r.session.ids.length) {
         remote = Object.assign({}, r.session, { client_ts: Number(r.client_ts) || sessTs(r.session) });
       }
@@ -2657,6 +2662,41 @@ try {
     const pick = [local, remote].filter(Boolean).sort((a, b) => sessTs(b) - sessTs(a))[0];
     if (!pick) return;
     applySess(pick);
+  }
+
+  /* 跟别人的现场时，队列不在锚点里：出声端抢权时会把整套 ids 顺手写进兼容快照
+     （/api/session 的 session.ids），这里按当前这首把它对回来。 */
+  function adoptRemoteQueue(r) {
+    const s = r && r.session;
+    if (!s || !Array.isArray(s.ids) || !s.ids.length) return false;
+    const a = r.anchor || {};
+    const byId = new Map(songs.map((x) => [x.id, x]));
+    const arr = s.ids.map((id) => byId.get(id)).filter(Boolean);
+    if (arr.length !== s.ids.length) return false;   // 曲库对不上就别拼个半截队列
+    const want = a.song_id || '';
+    const at = arr.findIndex((x) => x.id === want);
+    if (at < 0) return false;                        // 快照不是眼下这一轮，宁可不换
+    queue = arr;
+    qi = at;
+    // 模式以锚点为准（对方刚改过），锚点没这两个字段再退回快照
+    const m = a.mode || s.mode;
+    mode = (m === 'loop-one' || m === 'single') ? 'single' : 'list';
+    shuffleOn = (typeof a.shuffle === 'boolean') ? a.shuffle : !!s.shuffle;
+    paintMode();
+    $('#shShuffle').style.color = shuffleOn ? '#e57840' : '';
+    pickFor = -1; pickIdx = -1; pickTag = '';
+    renderQueue();
+    return true;
+  }
+
+  let adoptAt = 0;
+  async function adoptRemoteQueueSoon() {
+    if (Date.now() - adoptAt < 4000) return;
+    adoptAt = Date.now();
+    let r = null;
+    try { r = await api('/api/session'); } catch (e) { return; }
+    if (!r || !r.anchor || r.anchor.owner === devId) return;
+    adoptRemoteQueue(r);
   }
 
   function applySess(d) {
@@ -3052,6 +3092,9 @@ const SYNC = (function () {
       if (idx < 0) {
         const s = songs.find((x) => x.id === id);
         if (s) { queue = [s]; idx = 0; qi = 0; }
+        // 队列是空壳（只有这一首）：去服务端把对方的整套队列拉回来，
+        // 否则跟着跟着就只有「1 / 1」，看不出接下来放什么
+        adoptRemoteQueueSoon();
       }
       if (idx >= 0 && idx !== qi) { qi = idx; }
       const s = queue[qi];
@@ -3083,6 +3126,9 @@ const SYNC = (function () {
     try { idle.removeAttribute('src'); } catch (e) {}
     showBar(peerName + '正在播放 · ' + (queue[qi] ? (queue[qi].title || '') : ''));
     followTo(a);
+    // 队列面板可能是在「还没进入跟随」时画的，进来后重画一次，
+    // 模式说明和「下一首」徽标才不会按本机的算法写
+    try { renderQueue(); } catch (e) {}
   }
 
   function enterIdle() {
@@ -3427,6 +3473,7 @@ const SYNC = (function () {
     push, ack, release, refreshAnchor,
     afterTrackStart, tickWhileOwner, onSeek, onPlayState,
     setUid, labelOf,
+    peerName: () => peerName,
     anchorPos: () => (anchor ? (anchor.pos_ms || 0) : 0),
     anchorSong: () => (anchor ? (anchor.song_id || '') : ''),
     debug: () => ({ role: role, devId: devId, epoch: epoch, offset: offset, peer: peerName,
@@ -3444,12 +3491,16 @@ const SYNC = (function () {
     // 「下一首」和桌面端同一份真相源：pickNextIndex 的缓存就是 preloadNext 用的那个，
     // 所以标出来的这首就是已经预载好的那首，不会说的和放的不一样
     const nx = queue.length ? pickNextIndex() : -1;
+    // 跟别的设备放时，随机是他们现摇的，本机算出来的「下一首」不作数，别当定论标出去
+    const nxTrust = !(SYNC.isFollowing() && shuffleOn);
     const note = $('#qNote');
     if (note) {
       const hh = curNoRepeat();
       note.textContent = !queue.length ? ''
         : mode === 'single' ? '单曲循环：这一首放完会重头再放，不会往下走'
-        : shuffleOn ? '随机：只有标「下一首」的那首是定死的，再往后每次切歌才摇；下面的顺序仅供参考'
+        : shuffleOn ? (nxTrust
+          ? '随机：只有标「下一首」的那首是定死的，再往后每次切歌才摇；下面的顺序仅供参考'
+          : '随机由「' + ((SYNC.peerName && SYNC.peerName()) || '另一台设备') + '」现摇，本机只跟当前这首，看不到确定的下一首')
         : '列表循环：按队列顺序走' + (hh ? '，' + hh + ' 小时内听过的会自动跳过' : '');
     }
 
@@ -3457,7 +3508,7 @@ const SYNC = (function () {
     if (!queue.length) { box.innerHTML = '<div class="empty" style="color:#7d6a58">还没有播放列表</div>'; return; }
     const frag = document.createDocumentFragment();
     queue.forEach((s, i) => {
-      const isNext = i === nx && i !== qi;
+      const isNext = nxTrust && i === nx && i !== qi;
       const r = document.createElement('div');
       r.className = 'qrow' + (i === qi ? ' on' : '') + (isNext ? ' next' : '');
       const n = document.createElement('div'); n.className = 'qi'; n.textContent = String(i + 1);

@@ -45,7 +45,6 @@ pub fn load_cfg() -> Result<Cfg, String> {
 
 fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("HTTP 初始化失败: {e}"))

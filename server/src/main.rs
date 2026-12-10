@@ -143,8 +143,13 @@ async fn login(State(app): State<Arc<App>>, Json(b): Json<Value>) -> Result<Json
 }
 
 async fn logout(State(app): State<Arc<App>>, h: HeaderMap) -> Json<Value> {
-    let _ = uid_of(&app, &h);
-    Json(json!({"ok": true}))
+    // 登出必须真正吊销 token：以前只校验不删除，登出后这枚 token 依然能一直用
+    let t = bearer(&h);
+    if t.is_empty() {
+        return Json(json!({"ok": true}));
+    }
+    let revoked = app.st.token_revoke(&t);
+    Json(json!({"ok": true, "revoked": revoked}))
 }
 
 /* ---------------- 同步 ---------------- */
@@ -2081,7 +2086,7 @@ fn mp3_meta(path: &std::path::Path) -> AudioMeta {
     use std::io::Read;
     let mut out = AudioMeta::default();
     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let mut f = match std::fs::File::open(path) {
+    let f = match std::fs::File::open(path) {
         Ok(x) => x,
         Err(_) => return out,
     };
@@ -2236,14 +2241,38 @@ fn mp3_meta(path: &std::path::Path) -> AudioMeta {
     out
 }
 
-fn walk_audio(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Value>) {    let rd = match std::fs::read_dir(dir) {
+fn walk_audio(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<Value>,
+    depth: usize,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+) {
+    // 深度上限 + 已访问目录集合：符号链接指回上层目录时不会无限递归
+    if depth > 12 {
+        return;
+    }
+    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !visited.insert(canon) {
+        return;
+    }
+    let rd = match std::fs::read_dir(dir) {
         Ok(r) => r,
         Err(_) => return,
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
-            walk_audio(root, &p, out);
+        // 用 file_type()（等价 lstat），符号链接一律跳过：
+        // 曲库里的链接可能指到库外，扫进来会越权读到别处的文件
+        let ft = match e.file_type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            walk_audio(root, &p, out, depth + 1, visited);
             continue;
         }
         let ext = p
@@ -2326,7 +2355,7 @@ fn scan_dir(root: &str) -> Vec<Value> {
     let root_p = std::path::Path::new(root);
     let mut out = Vec::new();
     if root_p.is_dir() {
-        walk_audio(root_p, root_p, &mut out);
+        walk_audio(root_p, root_p, &mut out, 0, &mut std::collections::HashSet::new());
     }
     out.sort_by(|a, b| {
         a["url"]
@@ -2630,8 +2659,33 @@ async fn main() {
         .route("/icon-192.png", get(static_file))
         .route("/icon-512.png", get(static_file))
         .layer(CompressionLayer::new())
-        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(cors_layer())
         .with_state(app);
+
+/// CORS：网页端与接口同源，正常访问用不到跨域。
+/// 需要限制时设置 FNM_ALLOW_ORIGINS=https://a.com,https://b.com 即只放行这些来源；
+/// 不设置则维持放开（兼容把「接口地址」填成别的域名的老客户端）。
+fn cors_layer() -> tower_http::cors::CorsLayer {
+    use tower_http::cors::{Any, CorsLayer};
+    let list: Vec<String> = std::env::var("FNM_ALLOW_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect();
+    if list.is_empty() {
+        return CorsLayer::permissive();
+    }
+    let origins: Vec<axum::http::HeaderValue> = list
+        .iter()
+        .filter_map(|o| o.parse::<axum::http::HeaderValue>().ok())
+        .collect();
+    tracing::info!("CORS 已限制为 {} 个来源", origins.len());
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods(Any)
+        .allow_headers(Any)
+}
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("端口占用");

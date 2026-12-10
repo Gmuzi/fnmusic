@@ -80,11 +80,14 @@ fn pct_decode(s: &str) -> String {
 
 impl Media {
     pub fn new(root: Option<&str>, base: &str, user: &str, pass: &str) -> Self {
-        let client = reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .unwrap_or_default();
+        // 默认严格校验证书（公共 CA + 域名匹配）。
+        // 只有当 NAS 用的是自签 https、且明确设置 FNM_DAV_INSECURE=1 时才放宽。
+        let mut builder = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60));
+        if std::env::var("FNM_DAV_INSECURE").ok().as_deref() == Some("1") {
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        let client = builder.build().unwrap_or_default();
         Media {
             root: root
                 .map(|r| r.trim().trim_end_matches('/').to_string())
@@ -246,9 +249,18 @@ impl Media {
             }
         };
 
-        let (start, end) = match range.as_deref().and_then(|r| parse_range(r, len)) {
-            Some(x) => x,
-            None => (0, len - 1),
+        let (start, end, partial) = match range.as_deref().map(|r| parse_range(r, len)) {
+            Some(RangeSpec::Part(a, b)) => (a, b, true),
+            Some(RangeSpec::Unsatisfiable) => {
+                // 范围越界要明确回 416，不能退回整文件还挂着 206 头
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header("content-range", format!("bytes */{}", len))
+                    .header("accept-ranges", "bytes")
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            _ => (0, len - 1, false),
         };
         let n = end - start + 1;
 
@@ -261,7 +273,6 @@ impl Media {
             }
         }
 
-        let partial = range.is_some();
         let reader = file.take(n);
         let body = Body::from_stream(tokio_util::io::ReaderStream::new(reader));
         let mut out = HeaderMap::new();
@@ -339,30 +350,57 @@ impl Media {
     }
 }
 
-/// 解析 "bytes=start-end" / "bytes=start-" / "bytes=-suffix"
-fn parse_range(h: &str, len: u64) -> Option<(u64, u64)> {
+/// Range 解析结果：分三种，别把"看不懂"和"越界"混成一种
+enum RangeSpec {
+    /// 头看不懂 / 没带 Range → 按完整 200 回
+    Full,
+    /// 合法的分段
+    Part(u64, u64),
+    /// 语法合法但越界 → 必须回 416
+    Unsatisfiable,
+}
+
+/// 解析 "bytes=start-end" / "bytes=start-" / "bytes=-suffix"（只支持单段）
+fn parse_range(h: &str, len: u64) -> RangeSpec {
     let s = h.trim();
-    let s = s.strip_prefix("bytes=")?;
-    let (a, b) = s.split_once('-')?;
-    let (start, end) = if a.is_empty() {
-        let suffix: u64 = b.trim().parse().ok()?;
-        if suffix == 0 {
-            return None;
-        }
-        (len.saturating_sub(suffix), len - 1)
-    } else {
-        let start: u64 = a.trim().parse().ok()?;
-        let end: u64 = if b.trim().is_empty() {
-            len - 1
-        } else {
-            b.trim().parse().ok()?
-        };
-        (start, end.min(len - 1))
+    let s = match s.strip_prefix("bytes=") {
+        Some(x) => x,
+        None => return RangeSpec::Full,
     };
-    if start > end || start >= len {
-        return None;
+    // 多段 Range 不支持，直接当没带
+    if s.contains(',') {
+        return RangeSpec::Full;
     }
-    Some((start, end))
+    let (a, b) = match s.split_once('-') {
+        Some(x) => x,
+        None => return RangeSpec::Full,
+    };
+    if a.trim().is_empty() {
+        let suffix: u64 = match b.trim().parse() {
+            Ok(v) => v,
+            Err(_) => return RangeSpec::Full,
+        };
+        if suffix == 0 || len == 0 {
+            return RangeSpec::Unsatisfiable;
+        }
+        return RangeSpec::Part(len.saturating_sub(suffix), len - 1);
+    }
+    let start: u64 = match a.trim().parse() {
+        Ok(v) => v,
+        Err(_) => return RangeSpec::Full,
+    };
+    let end: u64 = if b.trim().is_empty() {
+        len.saturating_sub(1)
+    } else {
+        match b.trim().parse() {
+            Ok(v) => v,
+            Err(_) => return RangeSpec::Full,
+        }
+    };
+    if len == 0 || start >= len || start > end {
+        return RangeSpec::Unsatisfiable;
+    }
+    RangeSpec::Part(start, end.min(len - 1))
 }
 
 /// 歌词编码：优先 UTF-8，失败按 GB18030 解（刮削器常用 GBK 写 lrc）
@@ -373,5 +411,57 @@ fn decode_text(bytes: &[u8]) -> String {
             let (cow, _, _) = encoding_rs::GB18030.decode(bytes);
             cow.into_owned()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(r: RangeSpec) -> Option<(u64, u64)> {
+        match r {
+            RangeSpec::Part(a, b) => Some((a, b)),
+            _ => None,
+        }
+    }
+    fn is_full(r: RangeSpec) -> bool { matches!(r, RangeSpec::Full) }
+    fn is_unsat(r: RangeSpec) -> bool { matches!(r, RangeSpec::Unsatisfiable) }
+
+    #[test]
+    fn range_head_and_tail() {
+        // 播放器最常见的两种：从 0 取一块、取尾部一段
+        assert_eq!(part(parse_range("bytes=0-1023", 4096)), Some((0, 1023)));
+        assert_eq!(part(parse_range("bytes=-512", 4096)), Some((3584, 4095)));
+        assert_eq!(part(parse_range("bytes=4096-", 8192)), Some((4096, 8191)));
+    }
+
+    #[test]
+    fn range_clamps_end() {
+        assert_eq!(part(parse_range("bytes=1000-99999", 4096)), Some((1000, 4095)));
+    }
+
+    #[test]
+    fn range_unsatisfiable_is_416_not_200() {
+        // 这就是 BUG-001：以前越界会退回整文件还带 206
+        assert!(is_unsat(parse_range("bytes=5000-6000", 4096)));
+        assert!(is_unsat(parse_range("bytes=-0", 4096)));
+        assert!(is_unsat(parse_range("bytes=0-", 0)));
+        assert!(is_unsat(parse_range("bytes=10-5", 4096)));
+    }
+
+    #[test]
+    fn range_garbage_is_ignored() {
+        assert!(is_full(parse_range("items=0-10", 4096)));
+        assert!(is_full(parse_range("bytes=abc-def", 4096)));
+        assert!(is_full(parse_range("bytes=0-10,20-30", 4096)));
+        assert!(is_full(parse_range("bytes=0", 4096)));
+        assert!(is_full(parse_range("", 4096)));
+    }
+
+    #[test]
+    fn range_no_underflow_on_empty_file() {
+        // len=0 时任何范围都必须走 416，旧实现在 len-1 上会整型下溢 panic
+        assert!(is_unsat(parse_range("bytes=0-0", 0)));
+        assert!(is_unsat(parse_range("bytes=-1", 0)));
     }
 }

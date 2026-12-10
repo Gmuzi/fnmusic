@@ -496,7 +496,6 @@ pub async fn cloud_prefs_get() -> Value {
             _ => return json!({ "ok": false, "message": "未登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -528,7 +527,6 @@ pub async fn cloud_prefs_put(prefs: Value, at: Option<i64>) -> Value {
             _ => return json!({ "ok": false, "message": "未登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -569,7 +567,6 @@ pub async fn cloud_session_get() -> Value {
             _ => return json!({ "ok": false, "message": "未登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -601,7 +598,6 @@ pub async fn cloud_session_put(session: Value, client_ts: Option<i64>, device: O
             _ => return json!({ "ok": false, "message": "未登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -643,7 +639,6 @@ pub async fn cloud_stats_get() -> Value {
             _ => return json!({ "ok": false, "message": "未登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -675,7 +670,6 @@ pub async fn cloud_stats_put(stats: Value) -> Value {
             _ => return json!({ "ok": false, "message": "未登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(15))
             .build()
         {
@@ -712,7 +706,6 @@ pub async fn stats_wipe_all() -> Value {
         };
         if let Some(c) = cloud_ready {
             let cli = reqwest::blocking::Client::builder()
-                .danger_accept_invalid_certs(true)
                 .timeout(std::time::Duration::from_secs(20))
                 .build();
             remote = match cli {
@@ -1048,7 +1041,6 @@ pub async fn lib_organize_run(by: String, root: String, dry_run: bool) -> Value 
 
 fn cloud_post_json(c: &cfg::Cloud, path: &str, body: Value) -> Result<Value, String> {
     let cli = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1066,7 +1058,6 @@ fn cloud_post_json(c: &cfg::Cloud, path: &str, body: Value) -> Result<Value, Str
 
 fn cloud_get_json(c: &cfg::Cloud, path: &str) -> Result<Value, String> {
     let cli = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1103,7 +1094,6 @@ fn pl_remote_clear(local_id: i64) {
 
 fn cloud_delete(c: &cfg::Cloud, path: &str) -> Result<(), String> {
     let cli = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1329,7 +1319,6 @@ pub async fn cloud_push_progress(song_id: String, pos_ms: i64) -> Value {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(10))
             .build()
         {
@@ -1808,7 +1797,6 @@ fn cloud_client() -> Result<(cfg::Cloud, reqwest::blocking::Client), String> {
         _ => return Err("请先在设置里登录服务端".into()),
     };
     let cli = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|e| e.to_string())?;
@@ -2184,7 +2172,6 @@ pub async fn cloud_sync_library() -> Value {
             _ => return json!({ "ok": false, "message": "请先在设置里登录服务端" }),
         };
         let cli = match reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(std::time::Duration::from_secs(25))
             .build()
         {

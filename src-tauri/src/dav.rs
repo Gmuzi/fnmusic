@@ -18,8 +18,20 @@ const PROPFIND_BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\
 <d:resourcetype/><d:getcontentlength/><d:getlastmodified/>\
 </d:prop></d:propfind>";
 
-/// 全局 HTTP 客户端：跳过自签名证书校验（飞牛 NAS 常见自签 https）
+/// 默认 HTTP 客户端：正常校验证书（系统根 + 域名匹配）。
 pub fn client() -> &'static Client {
+    static C: OnceLock<Client> = OnceLock::new();
+    C.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .expect("build http client")
+    })
+}
+
+/// 放宽版客户端：只在音源显式打开 allowInsecure 时使用（用户自填 https + IP 的自签场景）。
+fn client_insecure() -> &'static Client {
     static C: OnceLock<Client> = OnceLock::new();
     C.get_or_init(|| {
         Client::builder()
@@ -27,8 +39,17 @@ pub fn client() -> &'static Client {
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()
-            .expect("build http client")
+            .expect("build insecure http client")
     })
+}
+
+/// 按音源配置选客户端：默认严格校验，只有显式允许才放宽。
+pub fn client_for(server: &Server) -> &'static Client {
+    if server.allow_insecure {
+        client_insecure()
+    } else {
+        client()
+    }
 }
 
 pub fn basic_auth(user: &str, pass: &str) -> String {
@@ -132,6 +153,35 @@ pub fn abs_url(server: &Server, path: &str) -> String {
     }
 }
 
+/// 取 URL 的 host:port（协议默认端口补齐），用于判断"是不是同一台机器"
+fn host_port(u: &str) -> Option<String> {
+    let p = url::Url::parse(u.trim()).ok()?;
+    let host = p.host_str()?.to_ascii_lowercase();
+    let port = p.port_or_known_default()?;
+    // scheme 也算在内：https 音源收到一个 http 的绝对地址时不能跟着降级，
+    // 否则凭据会以明文发出去
+    Some(format!("{}://{}:{}", p.scheme(), host, port))
+}
+
+/// 是否与音源 base_url 指向同一台主机。
+/// NAS 的 PROPFIND 会返回绝对 href，所以 abs_url 允许绝对 URL 通过；
+/// 但凭据只能发给自己配置的那台机器，避免路径被换成第三方地址时把账号密码送出去。
+pub fn same_host(server: &Server, url: &str) -> bool {
+    match (host_port(&server.base_url), host_port(url)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// 需要时才返回 Basic 认证头
+pub fn auth_for(server: &Server, url: &str) -> Option<String> {
+    if same_host(server, url) {
+        Some(basic_auth(&server.username, &server.password))
+    } else {
+        None
+    }
+}
+
 /// 对 WebDAV 发起任意方法请求（text 版）
 pub fn dav_request(
     server: &Server,
@@ -142,10 +192,10 @@ pub fn dav_request(
 ) -> Result<(u16, String), String> {
     let url = abs_url(server, &norm_dir(abs_path));
     let m = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let mut rb = client()
-        .request(m, &url)
-        .header("Authorization", basic_auth(&server.username, &server.password))
-        .header("User-Agent", "FnMusic/1.0");
+    let mut rb = client_for(server).request(m, &url).header("User-Agent", "FnMusic/1.0");
+    if let Some(a) = auth_for(server, &url) {
+        rb = rb.header("Authorization", a);
+    }
     if let Some(d) = depth {
         rb = rb.header("Depth", d);
     }
@@ -163,10 +213,10 @@ pub fn dav_request(
 /// 原始响应（流式读取用）
 pub fn dav_get(server: &Server, abs_path: &str, range: Option<&str>) -> Result<Response, String> {
     let url = abs_url(server, abs_path);
-    let mut rb = client()
-        .get(&url)
-        .header("Authorization", basic_auth(&server.username, &server.password))
-        .header("User-Agent", "FnMusic/1.0");
+    let mut rb = client_for(server).get(&url).header("User-Agent", "FnMusic/1.0");
+    if let Some(a) = auth_for(server, &url) {
+        rb = rb.header("Authorization", a);
+    }
     if let Some(r) = range {
         rb = rb.header("Range", r);
     }

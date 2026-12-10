@@ -31,15 +31,11 @@ fn remote_url() -> Result<(cfg::Server, String), String> {
 }
 
 fn dav_get(server: &cfg::Server, url: &str) -> Result<Option<String>, String> {
-    let resp = crate::dav::client()
-        .get(url)
-        .header(
-            "Authorization",
-            crate::dav::basic_auth(&server.username, &server.password),
-        )
-        .header("User-Agent", "FnMusic/1.0")
-        .send()
-        .map_err(|e| format!("连不上 NAS：{}", e))?;
+    let mut rb = crate::dav::client_for(server).get(url).header("User-Agent", "FnMusic/1.0");
+    if let Some(a) = crate::dav::auth_for(server, url) {
+        rb = rb.header("Authorization", a);
+    }
+    let resp = rb.send().map_err(|e| format!("连不上 NAS：{}", e))?;
     let code = resp.status().as_u16();
     if code == 404 {
         return Ok(None);
@@ -51,12 +47,11 @@ fn dav_get(server: &cfg::Server, url: &str) -> Result<Option<String>, String> {
 }
 
 fn dav_put(server: &cfg::Server, url: &str, body: String) -> Result<(), String> {
-    let resp = crate::dav::client()
-        .put(url)
-        .header(
-            "Authorization",
-            crate::dav::basic_auth(&server.username, &server.password),
-        )
+    let mut rb = crate::dav::client_for(server).put(url);
+    if let Some(a) = crate::dav::auth_for(server, url) {
+        rb = rb.header("Authorization", a);
+    }
+    let resp = rb
         .header("Content-Type", "application/json; charset=utf-8")
         .header("User-Agent", "FnMusic/1.0")
         .body(body)

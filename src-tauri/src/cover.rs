@@ -273,9 +273,11 @@ fn read_head(src: &str) -> Result<Vec<u8>, String> {
         return Err("缺少路径".into());
     }
     let url = dav::abs_url(&server, &path);
-    let resp = dav::client()
-        .get(&url)
-        .header("Authorization", dav::basic_auth(&server.username, &server.password))
+    let mut rb = dav::client_for(&server).get(&url);
+    if let Some(a) = dav::auth_for(&server, &url) {
+        rb = rb.header("Authorization", a);
+    }
+    let resp = rb
         .header("Range", format!("bytes=0-{}", HEAD_MAX - 1))
         .send()
         .map_err(|e| e.to_string())?;
@@ -433,7 +435,6 @@ fn cloud_cover_of(id: &str) -> Result<String, String> {
         c.token
     );
     let cli = match reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(8))
         .build()
     {

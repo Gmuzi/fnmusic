@@ -92,13 +92,113 @@
     });
   }
 
-  // 酷我的搜索响应是"单引号 JSON"，JSON.parse 解不了，按 JS 对象字面量求值
+  // 酷我的搜索响应是"单引号 JSON"，JSON.parse 解不了。
+  // 这里用一个只认数据、不认代码的极小解析器：不 eval、不 Function、不 new Function。
+  // 即使响应被中间人篡改，最坏结果也只是解析失败拿到 null，不可能在页面里执行任意脚本。
+  const LOOSE_MAX = 4 * 1024 * 1024; // 单个响应上限，防止病态输入撑爆内存
+  const LOOSE_DEPTH = 32;            // 嵌套上限
+
   function parseLoose(text) {
     const s = String(text || '').trim();
     if (!s) return null;
-    try { return JSON.parse(s); } catch (e) { /* 继续 */ }
-    try { return Function('return (' + s + ')')(); } catch (e) { /* 继续 */ }
-    return null;
+    try { return JSON.parse(s); } catch (e) { /* 落回宽松解析 */ }
+    try { return parseDataLiteral(s); } catch (e) { return null; }
+  }
+
+  function parseDataLiteral(src) {
+    if (src.length > LOOSE_MAX) throw new Error('loose: too large');
+    let i = 0;
+    const die = (m) => { throw new Error('loose: ' + m + ' @' + i); };
+    const ws = () => {
+      while (i < src.length) {
+        const c = src.charCodeAt(i);
+        if (c === 32 || c === 9 || c === 10 || c === 13) i++; else break;
+      }
+    };
+    function str() {
+      const q = src[i]; i++;
+      let out = '';
+      while (i < src.length) {
+        const c = src[i];
+        if (c === '\\') {
+          const n = src[i + 1];
+          if (n === undefined) die('bad escape');
+          if (n === 'u') {
+            const hex = src.slice(i + 2, i + 6);
+            if (!/^[0-9a-fA-F]{4}$/.test(hex)) die('bad \\u');
+            out += String.fromCharCode(parseInt(hex, 16));
+            i += 6; continue;
+          }
+          if (n === 'n') out += '\n';
+          else if (n === 't') out += '\t';
+          else if (n === 'r') out += '\r';
+          else if (n === 'b') out += '\b';
+          else if (n === 'f') out += '\f';
+          else if (n === '/') out += '/';
+          else out += n;
+          i += 2; continue;
+        }
+        if (c === q) { i++; return out; }
+        if (c === '\n' || c === '\r') die('raw newline in string');
+        out += c; i++;
+      }
+      return die('unterminated string');
+    }
+    function num() {
+      const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(src.slice(i, i + 64));
+      if (!m) die('bad number');
+      i += m[0].length; return parseFloat(m[0]);
+    }
+    function val(depth) {
+      if (depth > LOOSE_DEPTH) die('too deep');
+      ws();
+      const c = src[i];
+      if (c === '{') {
+        i++; const obj = {}; ws();
+        if (src[i] === '}') { i++; return obj; }
+        for (;;) {
+          ws();
+          let k;
+          if (src[i] === '"' || src[i] === "'") k = str();
+          else {
+            const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(i, i + 64));
+            if (!m) die('bad key');
+            k = m[0]; i += k.length;
+          }
+          ws();
+          if (src[i] !== ':') die('expect :');
+          i++;
+          const v = val(depth + 1);
+          if (k !== '__proto__') obj[k] = v; // 防原型污染
+          ws();
+          if (src[i] === ',') { i++; continue; }
+          if (src[i] === '}') { i++; return obj; }
+          die('expect , or }');
+        }
+      }
+      if (c === '[') {
+        i++; const arr = []; ws();
+        if (src[i] === ']') { i++; return arr; }
+        for (;;) {
+          arr.push(val(depth + 1));
+          ws();
+          if (src[i] === ',') { i++; continue; }
+          if (src[i] === ']') { i++; return arr; }
+          die('expect , or ]');
+        }
+      }
+      if (c === '"' || c === "'") return str();
+      if (c === '-' || (c >= '0' && c <= '9')) return num();
+      if (src.startsWith('true', i)) { i += 4; return true; }
+      if (src.startsWith('false', i)) { i += 5; return false; }
+      if (src.startsWith('null', i)) { i += 4; return null; }
+      if (src.startsWith('undefined', i)) { i += 9; return null; }
+      return die('unexpected char');
+    }
+    const out = val(0);
+    ws();
+    if (i < src.length) die('trailing garbage');
+    return out;
   }
 
   function kuwoQuality(formats) {

@@ -30,6 +30,9 @@ pub struct Server {
     pub music_path: String,
     pub username: String,
     pub password: String,
+    /// 仅当用户自填的 https 音源用自签证书、且明确勾选时才为 true。
+    /// 默认 false，证书一律按系统根校验。
+    pub allow_insecure: bool,
 }
 
 impl Server {
@@ -41,6 +44,7 @@ impl Server {
             music_path: s(v, "musicPath"),
             username: s(v, "username"),
             password: s(v, "password"),
+            allow_insecure: v.get("allowInsecure").and_then(|x| x.as_bool()).unwrap_or(false),
         }
     }
 }
@@ -90,12 +94,18 @@ impl Cfg {
         self.servers.iter().map(Server::from_value).collect()
     }
 
+    /// 按 id 找音源。id 为空时退回第一台（兼容老数据不带 sid 的调用），
+    /// 但 id 明确给了却找不到时返回 None —— 不能悄悄用第一台顶替，
+    /// 否则删文件、取封面这类写操作会落到错误的机器上。
     pub fn find_server(&self, id: &str) -> Option<Server> {
         let list = self.server_list();
-        list.iter()
-            .find(|x| x.id == id)
-            .cloned()
-            .or_else(|| list.first().cloned())
+        if let Some(hit) = list.iter().find(|x| x.id == id) {
+            return Some(hit.clone());
+        }
+        if id.trim().is_empty() {
+            return list.first().cloned();
+        }
+        None
     }
 
     pub fn fix_of(&self, id: &str) -> Option<(String, String)> {

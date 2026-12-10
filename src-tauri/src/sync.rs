@@ -22,7 +22,6 @@ fn cloud() -> Option<crate::cfg::Cloud> {
 
 fn client(timeout: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(timeout))
         .build()
         .map_err(|e| e.to_string())
@@ -222,7 +221,6 @@ pub async fn sync_release(epoch: i64) -> Value {
 fn stream_once(app: &AppHandle) -> Result<(), String> {
     let c = cloud().ok_or_else(|| "未登录服务端".to_string())?;
     let cli = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(None)
         .build()

@@ -4,6 +4,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
+/// token 闲置多久作废（90 天）
+const TOKEN_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
 pub struct Store {
     pub db: Mutex<Connection>,
     /// 库文件路径，一次性收敛前做 VACUUM INTO 备份要用
@@ -450,26 +453,67 @@ impl Store {
         }
     }
 
+    /// token 落库只存 SHA-256，库被拖走也拿不到可用的凭据
+    fn token_hash(tok: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(tok.as_bytes());
+        format!("{:x}", h.finalize())
+    }
+
     pub fn token_issue(&self, uid: i64) -> String {
         let tok = rand_hex(24);
+        let h = Self::token_hash(&tok);
         let c = self.db.lock().unwrap();
         let _ = c.execute(
             "INSERT INTO tokens(token,user_id,created_at,last_seen) VALUES(?,?,?,?)",
-            params![tok, uid, now_ms(), now_ms()],
+            params![h, uid, now_ms(), now_ms()],
         );
         tok
     }
 
     pub fn token_user(&self, tok: &str) -> Option<i64> {
+        if tok.trim().is_empty() {
+            return None;
+        }
+        let h = Self::token_hash(tok);
         let c = self.db.lock().unwrap();
-        let uid: Option<i64> = c
-            .query_row("SELECT user_id FROM tokens WHERE token=?", params![tok], |r| r.get(0))
+        let row: Option<(i64, i64)> = c
+            .query_row(
+                "SELECT user_id,last_seen FROM tokens WHERE token IN (?1,?2)",
+                params![h, tok],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .ok()?;
-        if uid.is_some() {
-            let _ = c.execute("UPDATE tokens SET last_seen=? WHERE token=?", params![now_ms(), tok]);
+        let (uid, seen) = row?;
+        // 长期没用就作废，不再永久有效
+        if now_ms().saturating_sub(seen) > TOKEN_TTL_MS {
+            let _ = c.execute("DELETE FROM tokens WHERE token IN (?1,?2)", params![h, tok]);
+            return None;
         }
-        uid
+        // 老版本存的是明文 token：命中后顺手升级成哈希
+        if tok == h {
+            let _ = c.execute("UPDATE tokens SET last_seen=? WHERE token=?", params![now_ms(), h]);
+        } else {
+            let _ = c.execute(
+                "UPDATE tokens SET token=?1, last_seen=?2 WHERE token=?3",
+                params![h, now_ms(), tok],
+            );
+        }
+        Some(uid)
+    }
+
+    /// 登出：真的把 token 从库里删掉，而不是只校验一下
+    pub fn token_revoke(&self, tok: &str) -> bool {
+        if tok.trim().is_empty() {
+            return false;
+        }
+        let h = Self::token_hash(tok);
+        let c = self.db.lock().unwrap();
+        c.execute("DELETE FROM tokens WHERE token IN (?1,?2)", params![h, tok])
+            .map(|n| n > 0)
+            .unwrap_or(false)
     }
 
     /* ---------------- 曲库索引 ---------------- */
@@ -983,6 +1027,7 @@ impl Store {
     }
 
     /// 按名称找歌单（客户端本地 id 与服务端 id 不必相同，靠名字对齐）
+    #[allow(dead_code)]
     pub fn playlist_find_by_name(&self, uid: i64, name: &str) -> Option<i64> {
         let c = self.db.lock().unwrap();
         c.query_row(

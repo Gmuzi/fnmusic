@@ -1,0 +1,41 @@
+name: check
+
+# 只做质量闸门，不产出任何制品；失败也不会影响 server-image 那条流水线。
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  server:
+    name: 服务端 clippy + 单测
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - name: clippy
+        working-directory: server
+        run: cargo clippy --all-targets
+      - name: test
+        working-directory: server
+        run: cargo test
+
+  ui:
+    name: 前端语法 + 解析器回归
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 语法检查
+        run: |
+          for f in ui/*.js; do node --check "$f"; done
+      - name: parseLoose 回归（安全：绝不执行字符串）
+        run: node tools/test-parse-loose.js

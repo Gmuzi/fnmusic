@@ -82,7 +82,6 @@ fn cloud_client() -> &'static reqwest::blocking::Client {
     static C: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         let mut b = reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10));
         if let Some(c) = cfg::read().cloud() {
@@ -467,8 +466,8 @@ pub(crate) fn open_reader(src: &str) -> Result<(Box<dyn ReadSeek>, Option<u64>, 
                 .find_server(&sid)
                 .ok_or_else(|| "未找到对应的飞牛云音源配置".to_string())?;
             let url = dav::abs_url(&server, &path);
-            let auth = Some(dav::basic_auth(&server.username, &server.password));
-            let r = RangeReader::new(url, auth, dav::client())?;
+            let auth = dav::auth_for(&server, &url);
+            let r = RangeReader::new(url, auth, dav::client_for(&server))?;
             let len = if r.total > 0 { Some(r.total) } else { None };
             let ext = Path::new(&path)
                 .extension()

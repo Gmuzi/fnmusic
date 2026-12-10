@@ -111,23 +111,28 @@ impl Transcode {
             return Some(dest);
         }
 
-        let tmp = self.dir.join(format!("{}.part", key));
+        // 同一个 key 并发转码时不能共用临时文件，否则互相覆盖
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = self
+            .dir
+            .join(format!("{}.{}.{}.part", key, std::process::id(), seq));
         let ffmpeg = self.ffmpeg.clone();
         let src_c = src.to_path_buf();
         let tmp_c = tmp.clone();
-        let job = tokio::task::spawn_blocking(move || run_ffmpeg(&ffmpeg, &src_c, &tmp_c));
-        let ok = match tokio::time::timeout(std::time::Duration::from_secs(90), job).await {
-            Ok(Ok(Ok(()))) => true,
-            Ok(Ok(Err(e))) => {
+        // 超时由 run_ffmpeg 内部负责：到点主动 kill 子进程再返回。
+        // 这里不再套 tokio::time::timeout —— 那样超时只是放弃等待，
+        // ffmpeg 还在跑、临时文件还在写、Semaphore 许可却已经还回去了。
+        let deadline = std::time::Duration::from_secs(90);
+        let job = tokio::task::spawn_blocking(move || run_ffmpeg(&ffmpeg, &src_c, &tmp_c, deadline));
+        let ok = match job.await {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
                 tracing::warn!("转码失败 {}: {}", src.display(), e);
                 false
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 tracing::warn!("转码线程异常 {}: {}", src.display(), e);
-                false
-            }
-            Err(_) => {
-                tracing::warn!("转码超时 {}", src.display());
                 false
             }
         };
@@ -186,7 +191,15 @@ impl Transcode {
     }
 }
 
-fn run_ffmpeg(ffmpeg: &str, src: &Path, out: &Path) -> Result<(), String> {
+fn run_ffmpeg(
+    ffmpeg: &str,
+    src: &Path,
+    out: &Path,
+    deadline: std::time::Duration,
+) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-hide_banner")
         .arg("-loglevel")
@@ -208,10 +221,54 @@ fn run_ffmpeg(ffmpeg: &str, src: &Path, out: &Path) -> Result<(), String> {
         .arg("+faststart")
         .arg("-f")
         .arg("mp4")
-        .arg(out);
-    match cmd.output() {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().chars().take(300).collect()),
-        Err(e) => Err(format!("启动 ffmpeg 失败：{}", e)),
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 ffmpeg 失败：{}", e))?;
+
+    // 边跑边把 stderr 读完，防止管道写满把子进程卡死
+    let mut reader = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = err.read_to_string(&mut buf);
+            buf
+        })
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let msg = reader.take().and_then(|h| h.join().ok()).unwrap_or_default();
+                if status.success() {
+                    return Ok(());
+                }
+                let brief: String = msg.trim().chars().take(300).collect();
+                return Err(if brief.is_empty() { "ffmpeg 退出异常".to_string() } else { brief });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = reader.take() {
+                    let _ = h.join();
+                }
+                return Err(format!("等待 ffmpeg 失败：{}", e));
+            }
+        }
+        if started.elapsed() >= deadline {
+            // 真的杀掉，别留僵尸进程继续吃 CPU、继续写临时文件
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = reader.take() {
+                let _ = h.join();
+            }
+            return Err(format!("ffmpeg 超时（{}s）已终止", deadline.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
     }
 }

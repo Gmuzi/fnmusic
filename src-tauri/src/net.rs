@@ -4,6 +4,13 @@
    =============================================== */
 
 use serde_json::{json, Map, Value};
+use std::io::Read;
+
+/// 单次通用请求的响应上限。插件只用来搜歌、拉歌词、下载插桩脚本，
+/// 8MB 足够；没有上限时一个失控/恶意地址能把内存吃光。
+const MAX_BODY: usize = 8 * 1024 * 1024;
+/// 请求体上限，防止把本机大文件整块塞进请求
+const MAX_REQ_BODY: usize = 4 * 1024 * 1024;
 
 /// 前端通用 HTTP 通道。
 /// 必须是 async + spawn_blocking：reqwest 的阻塞客户端在同步命令里跑会占住
@@ -49,6 +56,11 @@ fn http_fetch_sync(
             }
         }
     }
+    if let Some(b) = &body {
+        if b.len() > MAX_REQ_BODY {
+            return json!({ "ok": false, "message": "请求体超过 4MB 上限" });
+        }
+    }
     if let Some(b) = body {
         if !b.is_empty() {
             rb = rb.body(b);
@@ -64,11 +76,16 @@ fn http_fetch_sync(
                     hmap.insert(k.as_str().to_string(), Value::String(s.to_string()));
                 }
             }
-            // 有些接口返回 GBK，先按字节取回再尽力解码
-            let bytes = match r.bytes() {
-                Ok(b) => b,
-                Err(e) => return json!({ "ok": false, "message": format!("读取响应失败：{}", e) }),
-            };
+            // 有些接口返回 GBK，先按字节取回再尽力解码；读的时候卡上限
+            let mut raw: Vec<u8> = Vec::with_capacity(64 * 1024);
+            let mut limited = r.take((MAX_BODY + 1) as u64);
+            if let Err(e) = limited.read_to_end(&mut raw) {
+                return json!({ "ok": false, "message": format!("读取响应失败：{}", e) });
+            }
+            if raw.len() > MAX_BODY {
+                return json!({ "ok": false, "message": "响应超过 8MB 上限，已中断" });
+            }
+            let bytes = raw;
             let text = match String::from_utf8(bytes.to_vec()) {
                 Ok(s) => s,
                 Err(e) => {

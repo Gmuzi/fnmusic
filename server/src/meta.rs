@@ -236,12 +236,54 @@ impl Fetcher {
             tracing::debug!("图片响应 {} → {}", full, r.status());
             return None;
         }
-        let bytes = r.bytes().await.ok()?.to_vec();
+        // 卡上限：先看 Content-Length，再按块读，防止一个超大图把内存吃光
+        const MAX_IMG: usize = 12 * 1024 * 1024;
+        if let Some(n) = r.content_length() {
+            if n as usize > MAX_IMG {
+                tracing::debug!("图片过大 {} → {} 字节，已跳过", full, n);
+                return None;
+            }
+        }
+        let mut bytes: Vec<u8> = Vec::with_capacity(256 * 1024);
+        let mut stream = r;
+        loop {
+            match stream.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len() + chunk.len() > MAX_IMG {
+                        tracing::debug!("图片超过 {} 字节上限，已中断 {}", MAX_IMG, full);
+                        return None;
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::debug!("图片读取失败 {}: {}", full, e);
+                    return None;
+                }
+            }
+        }
+        // 像素上限：jpg/png 头里读宽高，超大图不解码
+        if !pixels_within(&bytes, 8000) {
+            tracing::debug!("图片像素过大，已跳过 {}", full);
+            return None;
+        }
         let t = thumb(&bytes, 300);
         if t.is_none() {
             tracing::debug!("图片转码失败 {}，原始 {} 字节", full, bytes.len());
         }
         t
+    }
+}
+
+/// 只读文件头判断宽高，超过 limit 就不解码（避免解压炸弹）
+fn pixels_within(bytes: &[u8], limit: u32) -> bool {
+    match image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+    {
+        Some((w, h)) => w <= limit && h <= limit,
+        None => false,
     }
 }
 

@@ -54,7 +54,6 @@ fn server_base() -> Option<String> {
 
 fn http_json(method: &str, base: &str, path: &str, body: Option<Value>) -> Result<(u16, Value), String> {
     let cli = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
@@ -184,7 +183,6 @@ pub fn acct_boot() -> Value {
     };
     // 用快照接口验证 token 是否还有效（顺带确认网络）
     let cli = match reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(10))
         .build()
     {

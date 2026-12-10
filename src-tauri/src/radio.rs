@@ -33,7 +33,6 @@ fn client() -> &'static reqwest::blocking::Client {
     static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(6))
             .user_agent(UA)

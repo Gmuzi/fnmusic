@@ -22,7 +22,6 @@ struct RangeReader {
 impl RangeReader {
     fn new(url: String, auth: String) -> Result<Self, String> {
         let client = reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| e.to_string())?;
